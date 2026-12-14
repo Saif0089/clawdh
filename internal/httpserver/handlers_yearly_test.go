@@ -257,7 +257,11 @@ func TestYearlySignInNeedsTheAccountsOrganization(t *testing.T) {
 // process, its throwaway directory and its registration (ruling U5 review F1).
 func TestDeletingAnAccountEndsItsRunningYearlyAttempt(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp) // the attempt's throwaway directory is made here
+	// The attempt's throwaway directory is made in os.TempDir(): TMPDIR on
+	// Unix, TMP (then TEMP) on Windows, where TMPDIR is never read.
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
 	srv, home := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

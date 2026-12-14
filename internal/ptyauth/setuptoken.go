@@ -155,41 +155,103 @@ func (s *Session) runSetupToken(ctx context.Context, tmp string) {
 		}
 	}
 
+	// claude's exit is watched apart from its output: on Windows the output
+	// never ends while the pseudo console is open (conhost holds its end of
+	// the pipe until Close), so waiting for the screens to end would leave a
+	// bad code waiting for the timeout. Declared after the pty's deferred
+	// Close, so the watch stops before the pty goes.
+	exited := make(chan struct{})
+	waitCtx, stopWait := context.WithCancel(context.Background())
+	defer stopWait()
+	go func() {
+		if _, err := s.pty.Wait(waitCtx); err == nil {
+			close(exited)
+		}
+	}()
+
 	urlSent := false
 	lastText := ""
+	// finish gives the answer once claude is gone. It flushes the token
+	// before it exits, so whatever it last showed is the answer. A token cut
+	// short would not match, and is refused by the panel's check anyway.
+	finish := func() {
+		if m := yearlyTokenPattern.FindString(lastText); m != "" {
+			emit(Event{Type: EventToken, Token: m})
+		} else {
+			emit(Event{Type: EventFailed, Message: "claude setup-token ended without making a token: " + lastLine(lastText)})
+		}
+	}
+	// see takes one screen and reports whether it held the answer.
+	see := func(text string) bool {
+		lastText = text
+		if !urlSent {
+			if u := authorizeURLPattern.FindString(text); u != "" {
+				urlSent = true
+				emit(Event{Type: EventURL, URL: u})
+			}
+		}
+		if strings.Contains(text, tokenDoneMarker) {
+			if m := yearlyTokenPattern.FindString(text); m != "" {
+				emit(Event{Type: EventToken, Token: m})
+				return true
+			}
+		}
+		return false
+	}
+	// After the exit ConPTY may still be rendering claude's last words, so
+	// the answer is taken once the screen has been quiet for exitQuiet (or
+	// the output ends), and no later than exitGrace after the exit.
+	var quiet, giveUp <-chan time.Time
 	for {
 		select {
 		case text, ok := <-screens:
 			if !ok {
-				// claude exited. It flushes the token before it does, so
-				// whatever it last showed is the answer. A token cut short
-				// would not match, and is refused by the panel's check anyway.
-				if m := yearlyTokenPattern.FindString(lastText); m != "" {
-					emit(Event{Type: EventToken, Token: m})
-				} else {
-					emit(Event{Type: EventFailed, Message: "claude setup-token ended without making a token: " + lastLine(lastText)})
-				}
+				finish()
 				return
 			}
-			lastText = text
-			if !urlSent {
-				if u := authorizeURLPattern.FindString(text); u != "" {
-					urlSent = true
-					emit(Event{Type: EventURL, URL: u})
+			if see(text) {
+				return
+			}
+			if quiet != nil {
+				quiet = time.After(exitQuiet)
+			}
+		case <-exited:
+			exited = nil
+			quiet = time.After(exitQuiet)
+			giveUp = time.After(exitGrace)
+		case <-quiet:
+			// Take any screen already waiting before answering.
+			for drained := false; !drained; {
+				select {
+				case text, ok := <-screens:
+					if !ok {
+						drained = true
+					} else if see(text) {
+						return
+					}
+				default:
+					drained = true
 				}
 			}
-			if strings.Contains(text, tokenDoneMarker) {
-				if m := yearlyTokenPattern.FindString(text); m != "" {
-					emit(Event{Type: EventToken, Token: m})
-					return
-				}
-			}
+			finish()
+			return
+		case <-giveUp:
+			finish()
+			return
 		case <-ctx.Done():
 			emit(Event{Type: EventTimeout, Message: "timed out waiting for the one-year sign-in"})
 			return
 		}
 	}
 }
+
+// How long claude's last output may trail its exit (see runSetupToken): the
+// screen must be quiet for exitQuiet, and the answer comes no later than
+// exitGrace after the exit.
+const (
+	exitQuiet = time.Second
+	exitGrace = 5 * time.Second
+)
 
 // lastLine is the last non-empty line of a screen, at most 200 characters,
 // with anything that looks like a token blanked: it goes into a message.
