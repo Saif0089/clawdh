@@ -47,3 +47,7 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 20:22	check	U7	recheck-U7	haiku	high	1	60366	1	ok	26	13427	537604	55226	13	0.0231	3 TRUE
 20:32	fix	U7	fix-U7	sonnet	high	2	66782	9	ok	32	17710	743718	60121	16	0.4920	3 fixed, 14/14
 20:34	merge	U7	integrate-U7	haiku	medium	1	38725	1	ok	24	6951	353058	33187	12	0.0136	GREEN 247df4f
+20:53	proof	-	proof-read	haiku	medium	1	60413	4	ok	38	15071	809718	54963	19	0.0266	1 new webkit fail :852; ptyio flake
+20:56	replan	-	plan	opus	xhigh	8	330189	3	ok	252	172607	20742599	632059	121	12.6581	repair-1 card; ptyio limit
+21:46	final	-	final	opus	high	1	112963	52	ok	88	23995	3019184	106411	42	1.9354	10/11 met; 10 findings; deploy order; panel year
+22:05	check	-	recheck-final	haiku	high	1	92016	19	ok	76	34132	2116386	82643	38	0.0548	panel year TRUE; old panel 404 not 405; order TRUE
