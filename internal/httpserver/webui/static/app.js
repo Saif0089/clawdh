@@ -351,11 +351,11 @@ document.addEventListener("keydown", (e) => {
 function endMoment(when) {
   const d = new Date(when);
   if (isNaN(d) || d.getFullYear() < 2000) return "";
-  // The year is named only when the date is not in this (Pakistan) year: a
-  // one-year end without it ("Tue, Dec 14") reads as today.
-  const yearIn = (x) => x.toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" });
+  // The year is named only when the date is more than 180 days from now (past
+  // or future): a one-year end without it ("Tue, Dec 14") reads as today, while
+  // a four-week end keeps the short form even across New Year.
   const opts = { timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true };
-  if (yearIn(d) !== yearIn(new Date())) opts.year = "numeric";
+  if (Math.abs(d.getTime() - Date.now()) > 180 * 86400e3) opts.year = "numeric";
   return d.toLocaleString("en-US", opts)
     .replace(/\s(AM|PM)$/, (m) => m.toLowerCase()) + " PKT";
 }

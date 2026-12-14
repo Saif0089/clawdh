@@ -779,24 +779,27 @@ test("a one-year account can take a four-week sign-in back", async ({ page }) =>
 });
 
 // A one-year end is a year away, so it must name the year: "Dec 14" alone reads
-// as today. A date in this year (a four-week end) keeps the short form.
-test("one-year sign-in end dates name the year when it is not this year", async ({ page }) => {
+// as today. A date within 180 days (a four-week end, even across New Year) keeps
+// the short form.
+test("one-year sign-in end dates name the year when more than 180 days away", async ({ page }) => {
   await page.goto(pageURL);
-  const out = await page.evaluate(() => ({
-    soon: endMoment(new Date(Date.now() + 3600_000).toISOString()),
-    far: endMoment(new Date(Date.now() + 400 * 86400_000).toISOString()),
-    farYear: new Date(Date.now() + 400 * 86400_000).toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" }),
-    thisYear: new Date().toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" }),
-  }));
+  const out = await page.evaluate(() => {
+    const at = (days) => new Date(Date.now() + days * 86400_000);
+    const year = (d) => d.toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" });
+    return {
+      month: endMoment(at(29).toISOString()),
+      half: endMoment(at(170).toISOString()),
+      far: endMoment(at(365).toISOString()),
+      farYear: year(at(365)),
+      past: endMoment(at(-200).toISOString()),
+      pastYear: year(at(-200)),
+    };
+  });
   expect(out.far).toContain(out.farYear);
   expect(out.far).toMatch(/PKT$/);
-  // Same-year dates are unchanged (only differ near New Year, where soon may roll over).
-  if (out.soon.includes(out.thisYear)) {
-    // rolled into next year within the hour: it must then name that year instead
-    expect(out.soon).toMatch(/\d{4}/);
-  } else {
-    expect(out.soon).not.toMatch(/\d{4}/);
-  }
+  expect(out.past).toContain(out.pastYear);
+  expect(out.month).not.toMatch(/\d{4}/);
+  expect(out.half).not.toMatch(/\d{4}/);
 });
 
 test("one-year sign-in dialog reopened after the code was sent shows only the already-being-added state", async ({ page }) => {
