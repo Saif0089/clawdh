@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -386,6 +387,8 @@ type Contributed struct {
 	Refreshed bool   `json:"refreshed"`
 	// LoginEndsAt is when the sign-in just handed up runs out (zero: unknown).
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" when the account now holds a one-year sign-in.
+	LoginKind string `json:"loginKind,omitempty"`
 }
 
 // Contribute hands a login signed in on this machine up to the panel, as the
@@ -407,6 +410,47 @@ func (c *Client) Contribute(ctx context.Context, name, email, plan string, crede
 	}
 	if out.Error != "" {
 		return Contributed{}, errors.New(out.Error)
+	}
+	return out.Contributed, nil
+}
+
+// AttachYearly puts a one-year token (from `claude setup-token`) on an account
+// the panel already has. The panel proves the token belongs to that account's
+// Claude account before it keeps it, and its reason for refusing comes back
+// as the error, even when the refusal is its own 502 ("could not be checked
+// with Anthropic"), because the person needs to read why.
+func (c *Client) AttachYearly(ctx context.Context, name, email, token, organizationID string) (Contributed, error) {
+	var out struct {
+		Contributed
+		Error string `json:"error"`
+	}
+	body := map[string]string{"name": name, "email": email, "token": token, "organizationId": organizationID}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		return Contributed{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Config.Server+"/api/v1/accounts/yearly", &buf)
+	if err != nil {
+		return Contributed{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.Config.Token)
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return Contributed{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return Contributed{}, ErrNotEnrolled
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil && resp.StatusCode < 300 {
+		return Contributed{}, err
+	}
+	if out.Error != "" {
+		return Contributed{}, errors.New(out.Error)
+	}
+	if resp.StatusCode >= 300 {
+		return Contributed{}, errors.New("the panel answered " + resp.Status)
 	}
 	return out.Contributed, nil
 }

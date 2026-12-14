@@ -429,3 +429,35 @@ func TestYearlyLoginEndWarningSaysHowToRenew(t *testing.T) {
 		t.Errorf("four-week notice = %q, want today's wording", bodies["loginend:f"])
 	}
 }
+
+func TestYearlyAttachThroughTheClient(t *testing.T) {
+	h := newHarness(t)
+	cfg, accountID, _ := setupSharing(t, h)
+	f := fakeProbe(t, map[string]string{yearlyTok: "org-1", yearlyTok2: "org-2"})
+	c := &Client{Config: cfg}
+
+	// The account's four-week login is the fake one with no dates, so the
+	// machine's own copy of the organization is what the token is checked against.
+	got, err := c.AttachYearly(context.Background(), "Work", "work@example.com", yearlyTok, "org-1")
+	if err != nil {
+		t.Fatalf("AttachYearly: %v", err)
+	}
+	if got.LoginKind != "yearly" || got.AccountID != accountID || got.LoginEndsAt.IsZero() {
+		t.Errorf("Contributed = %+v, want yearly on %s with an end", got, accountID)
+	}
+
+	// The account is now proven to be org-1, so a token of org-2 is refused.
+	_, err = c.AttachYearly(context.Background(), "Work", "work@example.com", yearlyTok2, "org-2")
+	if err == nil || !strings.Contains(err.Error(), "belongs to a different Claude account than Work") {
+		t.Errorf("a 409 came back as %v, want the panel's own message", err)
+	}
+	f.err[yearlyTok] = errors.New("the probe got HTTP 500")
+	_, err = c.AttachYearly(context.Background(), "Work", "work@example.com", yearlyTok, "org-1")
+	if err == nil || !strings.Contains(err.Error(), "could not be checked with Anthropic") {
+		t.Errorf("a 502 came back as %v, want the panel's own message", err)
+	}
+	bad := &Client{Config: ClientConfig{Server: cfg.Server, Token: "not-enrolled"}}
+	if _, err := bad.AttachYearly(context.Background(), "Work", "", yearlyTok, ""); !errors.Is(err, ErrNotEnrolled) {
+		t.Errorf("an unknown machine got %v, want ErrNotEnrolled", err)
+	}
+}
