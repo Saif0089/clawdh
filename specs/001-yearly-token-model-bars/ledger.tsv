@@ -35,3 +35,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 18:26	review	U5	review-U5	opus	high	1	73072	7	fix	44	16014	1043749	67115	22	1.0661	delete leaves attempt; cancel during hand-over
 18:27	check	U5	recheck-U5	haiku	high	1	49867	1	ok	24	8848	415649	44441	12	0.0175	F1 TRUE
 18:31	fix	U5	fix-U5	sonnet	high	2	43964	4	ok	24	4447	397971	38229	12	0.2372	delete cancels yearly
+18:40	merge	U5	integrate-U5	haiku	medium	1	38627	5	ok	26	6591	392813	32893	13	0.0138	GREEN 0c3526b
