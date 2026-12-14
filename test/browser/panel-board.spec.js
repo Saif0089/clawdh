@@ -265,3 +265,37 @@ test("a person's parts add up to their total (largest remainder)", async ({ page
   expect(p2.length).toBe(3);
   expect(p2.reduce((a, n) => a + n, 0)).toBe(100);
 });
+
+// A one-year sign-in ends a year away, so the account card must name the year:
+// "Tue, Dec 14" alone reads as today. A four-week end keeps the short form. The
+// rule is the local page's (endMoment): the year only when more than 180 days away.
+test("an account card names the year on a sign-in end more than 180 days away", async ({ page }) => {
+  const yearEnd = new Date(Date.now() + 365 * 86400_000);
+  const monthEnd = new Date(Date.now() + 20 * 86400_000);
+  await page.addInitScript(() => localStorage.setItem("clawdh:intro:v1", "1"));
+  await page.route("**/api/**", (route) => {
+    const u = new URL(route.request().url()).pathname;
+    const json = (o) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(o) });
+    if (u === "/api/status") return json({ needsSetup: false, signedIn: true, actor: "Test" });
+    if (u === "/api/panel")
+      return json({
+        accounts: [
+          { id: "a1", name: "Yearly", hasLogin: true, loginEndsAt: yearEnd.toISOString(), loginKind: "yearly" },
+          { id: "a2", name: "Monthly", hasLogin: true, loginEndsAt: monthEnd.toISOString() },
+        ],
+        people: [], activity: [],
+      });
+    return json({});
+  });
+  await page.goto(base + "/");
+  const year = yearEnd.toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" });
+  const ends = page.getByTestId("login-end");
+  await expect(ends).toHaveCount(2);
+  const yearly = ends.filter({ hasText: "One-year sign-in ends" });
+  // WebKit writes "Dec 14, 2027 at 10:33 pm", Chromium "Dec 14, 2027, 10:33 pm".
+  await expect(yearly).toContainText(new RegExp(`\\b${year}\\b`));
+  await expect(yearly).toContainText("PKT");
+  const monthly = ends.filter({ hasText: /^Sign-in ends/ });
+  await expect(monthly).toHaveCount(1);
+  await expect(monthly).not.toContainText(/\d{4}/);
+});

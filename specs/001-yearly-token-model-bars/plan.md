@@ -479,7 +479,7 @@ Four-week accounts keep today's behaviour except that they too are read from the
 From logs/proof-read.txt (fullproof at 5ce297d). What the card left open: T13/T14 told the one-year tests to delete their account in `finally` without saying the page must stop first,
 and the console-error guard (ui.spec.js:206-210) throws without saying which resource failed. Note: the server log prints durations, not status codes ("302.46925ms"), so it cannot show the 404.
 
-- [ ] repair-1 Find and remove the 404 behind webkit ui.spec.js:852   [hard: timing]   [Opus · high]   box 45 min
+- [x] repair-1 Find and remove the 404 behind webkit ui.spec.js:852   [hard: timing]   [Opus · high]   box 45 min
   Files: test/browser/ui.spec.js (the guard at :206-210; the `finally` blocks of the one-year tests at :704, :727, :745, :774, :844, :881).
   internal/httpserver/webui/static/app.js only if step 2 shows the 404 is a request the page should not make (then say which and why in the commit).
   1. Make the guard name the resource, keeping its behaviour: `throw new Error(\`console error: ${msg.text()} (${msg.location().url || "no url"})\`)`. It still throws on every console error.
