@@ -82,9 +82,21 @@ type fakeDB struct {
 	usageErr   error
 	usageBlock chan struct{}
 	notes      map[string]string // account id -> the note its last collision carried
+	windows    []windowCall      // every RecordWindows call, in order
 }
 
-func (f *fakeDB) RecordWindows(string, float64, time.Time, []panel.ModelWindow) {}
+// windowCall is one stored reading.
+type windowCall struct {
+	accountID string
+	sevenD    float64
+	models    []panel.ModelWindow
+}
+
+func (f *fakeDB) RecordWindows(id string, sevenD float64, _ time.Time, models []panel.ModelWindow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.windows = append(f.windows, windowCall{accountID: id, sevenD: sevenD, models: models})
+}
 func (f *fakeDB) RecordCollision(_ context.Context, id, note string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

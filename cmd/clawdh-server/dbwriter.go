@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -37,8 +38,24 @@ const (
 	expiredNote   = "the shared login reached the end of its sign-in (Anthropic: refresh token expired) — sign in to the account again and add it to the panel"
 )
 
-// loginNote is the note that goes with a refresh failure.
+// yearlyRefusedNote and yearlyEndedNote are the panel's notes for an account's
+// one-year token: Anthropic refused it, or its year is over. Neither is a
+// collision, and the remedy is a new one-year sign-in, not a re-added login.
+const (
+	yearlyRefusedNote = "Anthropic refused this account's one-year token — it may have been revoked; make a new one-year sign-in for it from a clawdh page"
+	yearlyEndedNote   = "this account's one-year token reached the end of its year — make a new one-year sign-in for it from a clawdh page"
+)
+
+// loginNote is the note that goes with a refresh failure. Only a one-year token
+// is refused without a refresh or has no refresh token, so the first two cases
+// never touch a four-week login.
 func loginNote(err error) string {
+	if errors.Is(err, gateway.ErrTokenRefused) {
+		return yearlyRefusedNote
+	}
+	if errors.Is(err, gateway.ErrNoRefreshToken) {
+		return yearlyEndedNote
+	}
 	if gateway.IsLoginExpired(err) {
 		return expiredNote
 	}

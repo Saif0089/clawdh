@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,8 +26,10 @@ type ProbeResult struct {
 
 // Probe sends one 1-token request with token and reads the week and the
 // organization off the reply. A nil httpc is a 30 s client on the gateway's
-// upstream transport. A 401 or 403 is ErrTokenRefused; any other non-2xx reply
-// is an error unless it carried the weekly reading (a 429 at the limit does).
+// upstream transport. Only Anthropic's own refusal is ErrTokenRefused (see
+// refusal); any other non-2xx reply — an edge's or Cloudflare's 401/403 among
+// them — is a passing error unless it carried the weekly reading (a 429 at the
+// limit does).
 // No error text contains the token.
 func Probe(ctx context.Context, httpc *http.Client, token string) (ProbeResult, error) {
 	if httpc == nil {
@@ -51,16 +54,41 @@ func Probe(ctx context.Context, httpc *http.Client, token string) (ProbeResult, 
 		return ProbeResult{}, fmt.Errorf("the probe could not reach Anthropic: %w", errWithoutToken(err, token))
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	res := ProbeResult{Status: resp.StatusCode, OrganizationID: resp.Header.Get("anthropic-organization-id")}
 	res.Windows, res.HasWindows = parseWindows(resp.Header)
+	if errorType, ok := refusal(resp.StatusCode, raw); ok {
+		return res, fmt.Errorf("%w (HTTP %d %s)", ErrTokenRefused, resp.StatusCode, errorType)
+	}
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return res, fmt.Errorf("%w (HTTP %d)", ErrTokenRefused, resp.StatusCode)
 	case resp.StatusCode/100 == 2 || res.HasWindows:
 		return res, nil
 	}
 	return res, fmt.Errorf("the probe got HTTP %d", resp.StatusCode)
+}
+
+// refusal reports whether a reply is Anthropic refusing the token itself: a 401
+// whose JSON error is an authentication_error, or a 403 whose JSON error is a
+// permission_error. It returns that error type (never anything else of the body).
+func refusal(status int, body []byte) (string, bool) {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return "", false
+	}
+	var b struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &b) != nil || b.Type != "error" {
+		return "", false
+	}
+	switch {
+	case status == http.StatusUnauthorized && b.Error.Type == "authentication_error",
+		status == http.StatusForbidden && b.Error.Type == "permission_error":
+		return b.Error.Type, true
+	}
+	return "", false
 }
 
 // errWithoutToken returns err's text with the token blanked out, as a plain error.

@@ -295,9 +295,24 @@ func New(up Upstream, rec Recorder, lim Limiter) http.Handler {
 // and refreshing it does not extend that, so it has to be signed in to again.
 const expiredMessage = "The shared login for this account has reached the end of its sign-in. Claude logins last about four weeks, and the gateway cannot extend one. The account's owner needs to sign in to it again and add it to the panel."
 
+// yearlyEndedMessage and yearlyRefusedMessage are what a member sees when an
+// account's one-year sign-in cannot serve. Neither is a collision, and a re-added
+// four-week login is not the remedy: a new one-year sign-in is.
+const (
+	yearlyEndedMessage   = "This account's one-year sign-in has reached the end of its year. Whoever looks after the account needs to make a new one-year sign-in for it from the account's card on a clawdh page."
+	yearlyRefusedMessage = "Anthropic refused this account's one-year sign-in — it may have been revoked. Whoever looks after the account needs to make a new one-year sign-in for it from the account's card on a clawdh page."
+)
+
 // loginMessage picks what to tell a member for a shared login that cannot serve:
-// the expiry when Anthropic said that is what happened, the collision otherwise.
+// a one-year sign-in's own end or refusal, the expiry when Anthropic said that
+// is what happened, the collision otherwise.
 func loginMessage(err error) string {
+	if errors.Is(err, ErrTokenRefused) {
+		return yearlyRefusedMessage
+	}
+	if errors.Is(err, ErrNoRefreshToken) {
+		return yearlyEndedMessage
+	}
 	if IsLoginExpired(err) {
 		return expiredMessage
 	}

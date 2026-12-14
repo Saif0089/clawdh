@@ -51,6 +51,22 @@ func pollUsageOnce(ctx context.Context, u *dbUpstream, client *usage.Client) {
 		if !acct.HasLogin() || u.knownEnded(acct) {
 			continue
 		}
+		if u.isYearly(acct) {
+			// A one-year token cannot read the usage page (it lacks the profile
+			// scope): its week comes off the reply to a 1-token probe instead.
+			if err := probeYearly(ctx, u, acct); err != nil {
+				switch {
+				case errors.Is(err, gateway.ErrTokenRefused):
+					u.markEndedWith(acct, err, yearlyRefusedNote)
+				case errors.Is(err, gateway.ErrNoRefreshToken):
+					u.markEndedWith(acct, err, yearlyEndedNote)
+				default:
+					// A passing failure: only logged, so the next round probes again.
+					log.Printf("usage: probing %s: %v", acct.Name, err)
+				}
+			}
+			continue
+		}
 		if err := pollAccountUsage(ctx, u, client, acct); err != nil {
 			var rl *usage.RateLimited
 			if errors.As(err, &rl) {
@@ -66,6 +82,37 @@ func pollUsageOnce(ctx context.Context, u *dbUpstream, client *usage.Client) {
 			log.Printf("usage: reading %s: %v", acct.Name, err)
 		}
 	}
+}
+
+// probeYearly keeps a one-year account's weekly reading fresh while nobody is
+// using it: when no reading came in for a poll interval (traffic brings one on
+// every reply), one 1-token request is sent and its reply headers read. The
+// probe goes straight to Anthropic, not through the proxy, so it is never
+// metered to anyone.
+func probeYearly(ctx context.Context, u *dbUpstream, acct panel.Account) error {
+	if !u.readingDue(acct, time.Now()) {
+		return nil
+	}
+	mgr, err := u.managerFor(acct)
+	if err != nil {
+		return err
+	}
+	tok, err := mgr.Token(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := u.probe(ctx, tok)
+	if err != nil {
+		return err
+	}
+	if !res.HasWindows {
+		return errors.New("the probe reply carried no weekly reading")
+	}
+	// Empty, not nil: the four-week era's per-model bars are cleared, since a
+	// one-year token cannot read them.
+	u.RecordWindowsAndModels(acct.ID, res.Windows, []panel.ModelWindow{})
+	u.noteProbed(acct, time.Now())
+	return nil
 }
 
 func pollAccountUsage(ctx context.Context, u *dbUpstream, client *usage.Client, acct panel.Account) error {

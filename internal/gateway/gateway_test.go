@@ -457,6 +457,41 @@ func TestGatewayNamesAnExpiredLogin(t *testing.T) {
 	}
 }
 
+// A one-year sign-in that ended or was refused is told as such: it is no
+// collision, and the remedy is a new one-year sign-in, not a re-added login.
+func TestYearlyMemberMessageNamesTheOneYearSignIn(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"ended", fmt.Errorf("refreshing the shared login for Darryl: %w", ErrNoRefreshToken), yearlyEndedMessage},
+		{"refused", fmt.Errorf("%w: a one-year token cannot be renewed", ErrTokenRefused), yearlyRefusedMessage},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(New(failingUpstream{c.err}, nil, nil))
+			defer srv.Close()
+			req, _ := http.NewRequest("POST", srv.URL+"/v1/messages", nil)
+			req.Header.Set("Authorization", "Bearer anything")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != 502 {
+				t.Errorf("status = %d, want 502", resp.StatusCode)
+			}
+			if !strings.Contains(string(body), c.want) {
+				t.Errorf("body = %s\nwant it to say %q", body, c.want)
+			}
+			if strings.Contains(string(body), "another machine") {
+				t.Errorf("body = %s\nmust not send anyone looking for another machine", body)
+			}
+		})
+	}
+}
+
 type failingUpstream struct{ err error }
 
 func (f failingUpstream) Resolve(string) (Resolution, error) { return Resolution{}, f.err }

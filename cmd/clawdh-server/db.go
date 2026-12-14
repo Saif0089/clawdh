@@ -41,6 +41,18 @@ type dbUpstream struct {
 	limitCache    map[string]limitCacheEntry  // person+account -> recent quota standing
 	failLogged    map[string]time.Time        // account name -> when its login failure was last logged
 	endedLogins   map[string]string           // account id -> the stored login the usage poller found ended
+
+	// probe sends one 1-token request with a one-year token and reads its week
+	// off the reply (gateway.Probe; tests stand in their own).
+	probe func(ctx context.Context, token string) (gateway.ProbeResult, error)
+
+	// readMu guards when each account last had a weekly reading, from traffic or
+	// a probe, and which one-year token was last probed (probed: account id ->
+	// the sealed credential), so the poller probes a one-year account only when
+	// it is idle. Its own lock: RecordWindows runs on every forwarded response.
+	readMu      sync.Mutex
+	lastReading map[string]time.Time
+	probed      map[string]string
 }
 
 // panelDB is the part of the panel database the gateway uses besides the panel
@@ -105,6 +117,11 @@ func newUpstream(store *panel.Store, db panelDB, secret *panel.Secret) (*dbUpstr
 		limitCache:    map[string]limitCacheEntry{},
 		failLogged:    map[string]time.Time{},
 		endedLogins:   map[string]string{},
+		lastReading:   map[string]time.Time{},
+		probed:        map[string]string{},
+		probe: func(ctx context.Context, token string) (gateway.ProbeResult, error) {
+			return gateway.Probe(ctx, nil, token)
+		},
 	}
 	d, err := store.Load()
 	if err != nil {
@@ -295,7 +312,15 @@ func (u *dbUpstream) Record(ev gateway.Event) { u.w.event(ev) }
 // to be written before a response's first byte went back to the member. Nil
 // models: a response's headers carry the two totals and nothing per-model, so
 // whatever the usage poller last stored stands.
-func (u *dbUpstream) RecordWindows(accountID string, w gateway.Windows) { u.w.window(accountID, w) }
+//
+// It also notes when the account last had a reading, so the poller does not
+// probe a one-year account that traffic is keeping fresh.
+func (u *dbUpstream) RecordWindows(accountID string, w gateway.Windows) {
+	u.readMu.Lock()
+	u.lastReading[accountID] = time.Now()
+	u.readMu.Unlock()
+	u.w.window(accountID, w)
+}
 
 // RecordWindowsAndModels stores a reading from the usage endpoint, which —
 // unlike the headers — reports each model's own weekly allowance too. It is
@@ -375,12 +400,39 @@ func (u *dbUpstream) knownEnded(acct panel.Account) bool {
 // reason goes where the panel reads it and the failure is logged once, then the
 // poller stops asking the token service about it.
 func (u *dbUpstream) markEnded(acct panel.Account, err error) {
+	u.markEndedWith(acct, err, expiredNote)
+}
+
+// markEndedWith is markEnded with the note the panel is given.
+func (u *dbUpstream) markEndedWith(acct panel.Account, err error, note string) {
 	u.mu.Lock()
 	u.endedLogins[acct.ID] = string(acct.Credential)
 	u.mu.Unlock()
 	u.forget(acct.ID)
-	u.w.collision(acct.ID, expiredNote)
+	u.w.collision(acct.ID, note)
 	u.noteLoginFailure(acct.Name, err)
+}
+
+// isYearly reports whether an account holds a one-year token.
+func (u *dbUpstream) isYearly(acct panel.Account) bool {
+	raw, err := u.secret.Open(acct.Credential)
+	return err == nil && panel.LoginKind(raw) == panel.LoginKindYearly
+}
+
+// readingDue reports whether a one-year account needs a probe: its stored token
+// was never probed, or no reading has come in for a whole poll interval.
+func (u *dbUpstream) readingDue(acct panel.Account, now time.Time) bool {
+	u.readMu.Lock()
+	defer u.readMu.Unlock()
+	return u.probed[acct.ID] != string(acct.Credential) || now.Sub(u.lastReading[acct.ID]) >= usagePollEvery
+}
+
+// noteProbed records a probe's reading of a one-year account.
+func (u *dbUpstream) noteProbed(acct panel.Account, at time.Time) {
+	u.readMu.Lock()
+	defer u.readMu.Unlock()
+	u.probed[acct.ID] = string(acct.Credential)
+	u.lastReading[acct.ID] = at
 }
 
 // forget drops an account's cached token manager, so the next request rebuilds
