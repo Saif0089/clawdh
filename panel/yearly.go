@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -103,11 +105,65 @@ var probeToken = func(ctx context.Context, token string) (gateway.ProbeResult, e
 	return gateway.Probe(ctx, nil, token)
 }
 
-// probeWithin is probeToken under its own 15 second limit.
+// probeWithin is probeToken under its own limit, yearlyProbeTimeout.
 func probeWithin(r *http.Request, token string) (gateway.ProbeResult, error) {
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), yearlyProbeTimeout)
 	defer cancel()
 	return probeToken(ctx, token)
+}
+
+// yearlyProbeTimeout is how long the panel waits for one call to Anthropic when
+// it checks a one-year token (the scope check and each probe).
+var yearlyProbeTimeout = 10 * time.Second
+
+// profileURL is the Claude profile endpoint. It needs the user:profile scope, so
+// a one-year token (user:inference only) is refused there and a normal sign-in
+// token is not. Tests point it at a test server.
+var profileURL = "https://api.anthropic.com/api/oauth/profile"
+
+const (
+	scopeInferenceOnly = "inference-only"
+	scopeProfile       = "profile"
+)
+
+// tokenScope says whether a token has the one-year token's only scope
+// (scopeInferenceOnly) or can also read the profile (scopeProfile), by one GET
+// of the profile. Anything it cannot tell is an error that never holds the token
+// or the reply. Tests replace it.
+var tokenScope = func(ctx context.Context, token string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, yearlyProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, profileURL, nil)
+	if err != nil {
+		return "", errors.New("the scope check could not be made")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	req.Header.Set("Accept", "application/json")
+	resp, err := (&http.Client{Timeout: yearlyProbeTimeout}).Do(req)
+	if err != nil {
+		return "", errors.New("the scope check got no answer")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return scopeProfile, nil
+	case http.StatusForbidden:
+		var e struct {
+			Type  string `json:"type"`
+			Error struct {
+				Type    string `json:"type"`
+				Details struct {
+					ErrorCode string `json:"error_code"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Type == "error" && e.Error.Type == "permission_error" && e.Error.Details.ErrorCode == "oauth_scope_insufficient" {
+			return scopeInferenceOnly, nil
+		}
+	}
+	return "", fmt.Errorf("the scope check got HTTP %d", resp.StatusCode)
 }
 
 // looksLikeYearlyToken is the shape `claude setup-token` prints: the sk-ant-oat01-
@@ -172,6 +228,18 @@ func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev 
 	}
 	acct := *found
 	label := acct.Name
+
+	// A normal sign-in's access token starts the same way and is good for the
+	// probe below, so only its scope tells it from a one-year token.
+	scope, err := tokenScope(r.Context(), token)
+	if err != nil {
+		fail(w, 502, "That token could not be checked with Anthropic just now, so it was not used. Try again in a minute.")
+		return
+	}
+	if scope == scopeProfile {
+		fail(w, 400, "That is a normal sign-in token, not a one-year one. Use One-year sign-in on the account's card to make one.")
+		return
+	}
 
 	res, err := probeWithin(r, token)
 	if errors.Is(err, gateway.ErrTokenRefused) {

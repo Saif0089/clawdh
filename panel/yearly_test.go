@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +95,10 @@ func fakeProbe(t *testing.T, orgs map[string]string) *probeFake {
 		return gateway.ProbeResult{Status: 200, OrganizationID: org}, nil
 	}
 	t.Cleanup(func() { probeToken = old })
+	// The scope check is its own test; here every token is a one-year one.
+	oldScope := tokenScope
+	tokenScope = func(ctx context.Context, token string) (string, error) { return scopeInferenceOnly, nil }
+	t.Cleanup(func() { tokenScope = oldScope })
 	return f
 }
 
@@ -494,5 +500,74 @@ func TestYearlyContributeRefusesAMarkedCredential(t *testing.T) {
 	}
 	if len(f.calls) != 0 {
 		t.Errorf("probeToken was called: %v", f.calls)
+	}
+}
+
+func TestYearlyScopeCheckReadsTheProfileReply(t *testing.T) {
+	var status int
+	var ctype, body string
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", ctype)
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	old := profileURL
+	profileURL = srv.URL
+	t.Cleanup(func() { profileURL = old })
+
+	measured := `{"type":"error","error":{"type":"permission_error","message":"OAuth token does not meet scope requirement user:profile","details":{"error_code":"oauth_scope_insufficient"}}}`
+	for _, c := range []struct {
+		name, ctype, body, want string
+		status                  int
+		wantErr                 bool
+	}{
+		{"the measured one-year reply", "application/json", measured, scopeInferenceOnly, 403, false},
+		{"a profile", "application/json", "{}", scopeProfile, 200, false},
+		{"an html 403", "text/html", "<html>403 Forbidden</html>", "", 403, true},
+		{"a 500", "application/json", "{}", "", 500, true},
+		{"another error code", "application/json", strings.Replace(measured, "oauth_scope_insufficient", "something_else", 1), "", 403, true},
+	} {
+		status, ctype, body = c.status, c.ctype, c.body
+		scope, err := tokenScope(context.Background(), yearlyTok)
+		if (err != nil) != c.wantErr || scope != c.want {
+			t.Errorf("%s: scope %q err %v, want %q (error %v)", c.name, scope, err, c.want, c.wantErr)
+		}
+		if err != nil && (strings.Contains(err.Error(), yearlyTok) || strings.Contains(err.Error(), "403 Forbidden")) {
+			t.Errorf("%s: the error holds the token or the body: %v", c.name, err)
+		}
+		if got.Get("Authorization") != "Bearer "+yearlyTok || got.Get("anthropic-beta") != "oauth-2025-04-20" || got.Get("Accept") != "application/json" {
+			t.Errorf("%s: headers = %v", c.name, got)
+		}
+	}
+}
+
+func TestYearlyNormalSignInTokenIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	stored := string(h.storedCredential(id))
+
+	tokenScope = func(ctx context.Context, token string) (string, error) { return scopeProfile, nil }
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
+	if msg, _ := body["error"].(string); code != 400 || !strings.Contains(msg, "normal sign-in token") {
+		t.Errorf("a normal token = %d %v, want 400 normal sign-in token", code, body)
+	}
+	tokenScope = func(ctx context.Context, token string) (string, error) {
+		return "", errors.New("the scope check got HTTP 529")
+	}
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
+	if msg, _ := body["error"].(string); code != 502 || !strings.Contains(msg, "Try again") {
+		t.Errorf("an unreadable scope = %d %v, want 502 Try again", code, body)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("probeToken was called before the scope was known: %v", f.calls)
+	}
+	if string(h.storedCredential(id)) != stored {
+		t.Error("a refused token changed the stored login")
 	}
 }
