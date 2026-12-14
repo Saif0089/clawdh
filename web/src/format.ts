@@ -165,10 +165,15 @@ export function pktMoment(iso?: string | Date): string {
   if (!iso) return "";
   const d = iso instanceof Date ? iso : new Date(iso);
   if (isNaN(d.getTime()) || d.getFullYear() < 2000) return "";
-  const text = d.toLocaleString("en-US", {
+  const opts: Intl.DateTimeFormatOptions = {
     timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric",
     hour: "numeric", minute: "2-digit", hour12: true,
-  });
+  };
+  // The year is named only when the date is more than 180 days from now (past
+  // or future), the local page's rule (endMoment): a one-year end without it
+  // ("Tue, Dec 14") reads as today, while a four-week end keeps the short form.
+  if (Math.abs(d.getTime() - Date.now()) > 180 * 86400e3) opts.year = "numeric";
+  const text = d.toLocaleString("en-US", opts);
   return text.replace(/\s(AM|PM)$/, (m) => m.toLowerCase()) + " PKT";
 }
 
