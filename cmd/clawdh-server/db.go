@@ -29,16 +29,18 @@ type dbUpstream struct {
 	secret *panel.Secret
 	w      *writer
 
-	mu           sync.Mutex
-	data         panel.Data
-	dataAt       time.Time                   // when data was last read successfully
-	flight       *flight                     // the re-read in progress, if any
-	loadFailures int                         // consecutive failed re-reads
-	retryAt      time.Time                   // no re-read starts before this after a failure
-	managers     map[string]*gateway.Manager // accountID -> token manager
-	limitCache   map[string]limitCacheEntry  // person+account -> recent quota standing
-	failLogged   map[string]time.Time        // account name -> when its login failure was last logged
-	endedLogins  map[string]string           // account id -> the stored login the usage poller found ended
+	mu            sync.Mutex
+	data          panel.Data
+	dataAt        time.Time                   // when data was last read successfully
+	flight        *flight                     // the re-read in progress, if any
+	loadFailures  int                         // consecutive failed re-reads
+	retryAt       time.Time                   // no re-read starts before this after a failure
+	managers      map[string]*gateway.Manager // accountID -> token manager
+	managerSeen   map[string]string           // accountID -> the sealed credential its cached manager was last checked against
+	managerYearly map[string]bool             // accountID -> its cached manager serves a one-year token
+	limitCache    map[string]limitCacheEntry  // person+account -> recent quota standing
+	failLogged    map[string]time.Time        // account name -> when its login failure was last logged
+	endedLogins   map[string]string           // account id -> the stored login the usage poller found ended
 }
 
 // panelDB is the part of the panel database the gateway uses besides the panel
@@ -93,14 +95,16 @@ func newDBUpstream(ctx context.Context, dsn, keyB64 string) (*dbUpstream, error)
 // one a start-up waits for. The background writer is not started here.
 func newUpstream(store *panel.Store, db panelDB, secret *panel.Secret) (*dbUpstream, error) {
 	u := &dbUpstream{
-		store:       store,
-		pg:          db,
-		secret:      secret,
-		w:           newWriter(),
-		managers:    map[string]*gateway.Manager{},
-		limitCache:  map[string]limitCacheEntry{},
-		failLogged:  map[string]time.Time{},
-		endedLogins: map[string]string{},
+		store:         store,
+		pg:            db,
+		secret:        secret,
+		w:             newWriter(),
+		managers:      map[string]*gateway.Manager{},
+		managerSeen:   map[string]string{},
+		managerYearly: map[string]bool{},
+		limitCache:    map[string]limitCacheEntry{},
+		failLogged:    map[string]time.Time{},
+		endedLogins:   map[string]string{},
 	}
 	d, err := store.Load()
 	if err != nil {
@@ -384,17 +388,34 @@ func (u *dbUpstream) markEnded(acct panel.Account, err error) {
 func (u *dbUpstream) forget(accountID string) {
 	u.mu.Lock()
 	delete(u.managers, accountID)
+	delete(u.managerSeen, accountID)
+	delete(u.managerYearly, accountID)
 	u.mu.Unlock()
 }
 
 // managerFor returns the one refreshing token-manager for an account, building
 // it from the sealed credential the panel stored. All members of an account
 // share the same manager, so the token is refreshed once, centrally.
+//
+// A cached manager is kept while the stored credential is unchanged, and also
+// when it changes from one four-week login to another (the manager adopts a
+// newer one itself, exactly as before one-year tokens existed). Only a change
+// to or from a one-year token builds a new manager: the manager never adopts a
+// stored credential with no refresh token, so a one-year token put on an
+// account the gateway is serving would otherwise wait for a restart.
 func (u *dbUpstream) managerFor(acct panel.Account) (*gateway.Manager, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	sealed := string(acct.Credential)
 	if m, ok := u.managers[acct.ID]; ok {
-		return m, nil
+		if u.managerSeen[acct.ID] == sealed {
+			return m, nil
+		}
+		u.managerSeen[acct.ID] = sealed
+		raw, err := u.secret.Open(acct.Credential)
+		if err != nil || (panel.LoginKind(raw) != panel.LoginKindYearly && !u.managerYearly[acct.ID]) {
+			return m, nil
+		}
 	}
 	raw, err := u.secret.Open(acct.Credential)
 	if err != nil {
@@ -429,6 +450,8 @@ func (u *dbUpstream) managerFor(acct panel.Account) (*gateway.Manager, error) {
 		return gateway.Credential{AccessToken: access, RefreshToken: refreshTok, ExpiresAt: expires}, true
 	})
 	u.managers[acct.ID] = m
+	u.managerSeen[acct.ID] = sealed
+	u.managerYearly[acct.ID] = panel.LoginKind(raw) == panel.LoginKindYearly
 	return m, nil
 }
 
