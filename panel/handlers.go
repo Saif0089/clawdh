@@ -107,6 +107,11 @@ func (s *Server) handlePanel(w http.ResponseWriter, r *http.Request) {
 			for i := range accounts {
 				if _, hit := col[accounts[i].ID]; hit {
 					accounts[i].Warning = "Its shared login stopped working in the last day — most likely the same account was used directly on another machine, which kills the copy the gateway holds. Re-add the login from that machine's clawdh page."
+					// A one-year sign-in has no refresh to lose and no other machine
+					// to blame: Anthropic refused the token itself.
+					if a, ok := d.Account(accounts[i].ID); ok && s.loginKind(*a) == LoginKindYearly {
+						accounts[i].Warning = "Its one-year sign-in stopped working in the last day: Anthropic refused its token, which may have been revoked. Make a new one-year sign-in for it from the account's card on a clawdh page."
+					}
 				}
 			}
 		}

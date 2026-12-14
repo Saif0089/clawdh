@@ -139,15 +139,19 @@ func (s *Server) collisionNotices(ctx context.Context, personID string, d Data) 
 		}
 		seen[sh.AccountID] = true
 		name := sh.AccountID
+		body := "'s shared login broke — re-add it"
 		if acct, ok := d.Account(sh.AccountID); ok {
 			name = acct.Name
 			if s.loginEnded(*acct) {
 				continue // the login-ended notice says why, and says it better
 			}
+			if s.loginKind(*acct) == LoginKindYearly {
+				body = "'s one-year sign-in stopped working — make a new one-year sign-in for it from the account's card on a clawdh page"
+			}
 		}
 		out = append(out, Notice{
 			ID:   fmt.Sprintf("collision:%s:%d", sh.AccountID, at.Unix()),
-			Body: name + "'s shared login broke — re-add it",
+			Body: name + body,
 		})
 	}
 	return out

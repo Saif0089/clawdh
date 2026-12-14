@@ -685,3 +685,48 @@ func TestYearlyReattachKeepsTheReplacedLoginEnd(t *testing.T) {
 		t.Errorf("an old copy after a second attach = %d %v, want 409", code, body)
 	}
 }
+
+// A one-year account whose token Anthropic refused is told to make a new
+// one-year sign-in; re-adding a login or blaming another machine is wrong for
+// it. A four-week account keeps today's two strings exactly.
+func TestYearlyBrokenLoginSaysMakeANewOneYearSignIn(t *testing.T) {
+	usage := &fakeUsage{}
+	h := newHarnessUsage(t, usage)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	yearlyID := h.addFourWeek(tok, "Yearly", "y@example.com", "at-live")
+	fourID := h.addFourWeek(tok, "Four", "f@example.com", "at-live")
+	if code, body := h.attach(tok, "Yearly", "y@example.com", yearlyTok, ""); code != 200 {
+		t.Fatalf("attach = %d %v", code, body)
+	}
+	broke := h.clock.Add(-time.Hour)
+	usage.collisions = map[string]time.Time{yearlyID: broke, fourID: broke}
+
+	_, pb := h.do("GET", "/api/panel", nil, "")
+	warn := map[string]string{}
+	for _, a := range pb["accounts"].([]any) {
+		m := a.(map[string]any)
+		warn[m["name"].(string)], _ = m["warning"].(string)
+	}
+	if w := warn["Yearly"]; !strings.Contains(strings.ToLower(w), "make a new one-year sign-in") || strings.Contains(w, "Re-add") || strings.Contains(w, "another machine") {
+		t.Errorf("yearly warning = %q", w)
+	}
+	const fourWeekWarning = "Its shared login stopped working in the last day — most likely the same account was used directly on another machine, which kills the copy the gateway holds. Re-add the login from that machine's clawdh page."
+	if warn["Four"] != fourWeekWarning {
+		t.Errorf("four-week warning = %q, want today's string", warn["Four"])
+	}
+
+	d, _ := h.store.Load()
+	d.Shares = append(d.Shares, Share{AccountID: yearlyID, PersonID: "p"}, Share{AccountID: fourID, PersonID: "p"})
+	bodies := map[string]string{}
+	for _, n := range h.ps.checkinNotices(context.Background(), "p", d) {
+		bodies[n.ID[:len("collision:")+len(yearlyID)]] = n.Body
+	}
+	if b := bodies["collision:"+yearlyID]; !strings.Contains(b, "one-year sign-in stopped working") || strings.Contains(b, "re-add it") {
+		t.Errorf("yearly notice = %q", b)
+	}
+	if b := bodies["collision:"+fourID]; b != "Four's shared login broke — re-add it" {
+		t.Errorf("four-week notice = %q, want today's string", b)
+	}
+}
