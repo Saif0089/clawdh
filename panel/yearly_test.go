@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,11 +73,48 @@ const (
 
 // probeFake replaces probeToken for one test: each token answers with the
 // organization it is given, a call is counted per token, and a token with no
-// entry is refused.
+// entry is refused. A handler goroutine calls it, so everything goes through mu.
 type probeFake struct {
+	mu    sync.Mutex
 	orgs  map[string]string
 	calls map[string]int
 	err   map[string]error
+}
+
+// count is how many times token was probed.
+func (f *probeFake) count(token string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[token]
+}
+
+// counts is a copy of every token's probe count.
+func (f *probeFake) counts() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]int, len(f.calls))
+	for k, v := range f.calls {
+		out[k] = v
+	}
+	return out
+}
+
+// setErr makes token's probe fail with err (nil: answer again).
+func (f *probeFake) setErr(token string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil {
+		delete(f.err, token)
+		return
+	}
+	f.err[token] = err
+}
+
+// setOrg makes token's probe answer with org.
+func (f *probeFake) setOrg(token, org string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.orgs[token] = org
 }
 
 func fakeProbe(t *testing.T, orgs map[string]string) *probeFake {
@@ -84,11 +122,14 @@ func fakeProbe(t *testing.T, orgs map[string]string) *probeFake {
 	f := &probeFake{orgs: orgs, calls: map[string]int{}, err: map[string]error{}}
 	old := probeToken
 	probeToken = func(ctx context.Context, token string) (gateway.ProbeResult, error) {
+		f.mu.Lock()
 		f.calls[token]++
-		if e := f.err[token]; e != nil {
+		e := f.err[token]
+		org, ok := f.orgs[token]
+		f.mu.Unlock()
+		if e != nil {
 			return gateway.ProbeResult{}, e
 		}
-		org, ok := f.orgs[token]
 		if !ok {
 			return gateway.ProbeResult{Status: 401}, fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused)
 		}
@@ -183,8 +224,8 @@ func TestYearlyTokenGoesOnTheMatchingAccount(t *testing.T) {
 	if !strings.Contains(h.activity(), "put a one-year sign-in on Team from alice-laptop") {
 		t.Errorf("activity missing the line:\n%s", h.activity())
 	}
-	if f.calls[yearlyTok] != 1 {
-		t.Errorf("token probed %d times, want once", f.calls[yearlyTok])
+	if f.count(yearlyTok) != 1 {
+		t.Errorf("token probed %d times, want once", f.count(yearlyTok))
 	}
 }
 
@@ -226,8 +267,8 @@ func TestYearlyTokenCheckedAgainstTheLiveFourWeekLogin(t *testing.T) {
 	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9"); code != 200 {
 		t.Fatalf("attach = %d %v, want 200", code, body)
 	}
-	if f.calls["at-live"] != 1 {
-		t.Errorf("the live four-week login probed %d times, want once", f.calls["at-live"])
+	if f.count("at-live") != 1 {
+		t.Errorf("the live four-week login probed %d times, want once", f.count("at-live"))
 	}
 }
 
@@ -254,8 +295,8 @@ func TestYearlyTokenFirstSignInUsesTheMachinesOrganizationWhenTheFourWeekLoginIs
 	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1"); code != 200 {
 		t.Fatalf("matching machine copy = %d %v, want 200", code, body)
 	}
-	if f.calls["at-dead"] != 0 {
-		t.Errorf("a dead four-week access token was probed %d times, want 0", f.calls["at-dead"])
+	if f.count("at-dead") != 0 {
+		t.Errorf("a dead four-week access token was probed %d times, want 0", f.count("at-dead"))
 	}
 	if LoginKind(h.storedCredential(id)) != "yearly" {
 		t.Error("account not switched to the one-year kind")
@@ -273,13 +314,14 @@ func TestYearlyTokenRefusedByAnthropic(t *testing.T) {
 	if code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "Anthropic did not accept that token") {
 		t.Errorf("refused token = %d %v, want 400", code, body)
 	}
-	f.err[yearlyTok2] = errors.New("the probe got HTTP 500")
+	f.setErr(yearlyTok2, errors.New("the probe got HTTP 500"))
 	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok2, "org-1")
 	if code != 502 || !strings.Contains(fmt.Sprint(body["error"]), "could not be checked with Anthropic") {
 		t.Errorf("probe failure = %d %v, want 502", code, body)
 	}
 	// An org-less reply is not enough to prove anything.
-	f.orgs[yearlyTok2], f.err[yearlyTok2] = "", nil
+	f.setOrg(yearlyTok2, "")
+	f.setErr(yearlyTok2, nil)
 	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok2, "org-1")
 	if code != 502 || !strings.Contains(fmt.Sprint(body["error"]), "did not say which account") {
 		t.Errorf("no org in reply = %d %v, want 502", code, body)
@@ -298,8 +340,8 @@ func TestYearlyTokenShapeIsChecked(t *testing.T) {
 			t.Errorf("token %q = %d %v, want 400 not a one-year token", bad, code, body)
 		}
 	}
-	if len(f.calls) != 0 {
-		t.Errorf("a malformed token reached Anthropic: %v", f.calls)
+	if len(f.counts()) != 0 {
+		t.Errorf("a malformed token reached Anthropic: %v", f.counts())
 	}
 	if code, _ := h.attach("", "Team", "team@example.com", yearlyTok, "org-1"); code != 401 {
 		t.Errorf("no enrolment = %d, want 401", code)
@@ -315,8 +357,8 @@ func TestYearlyTokenForAnUnknownAccount(t *testing.T) {
 	if code != 404 || !strings.Contains(fmt.Sprint(body["error"]), "There is no account Nobody on the panel") {
 		t.Errorf("unknown account = %d %v, want 404", code, body)
 	}
-	if len(f.calls) != 0 {
-		t.Errorf("an unknown account reached Anthropic: %v", f.calls)
+	if len(f.counts()) != 0 {
+		t.Errorf("an unknown account reached Anthropic: %v", f.counts())
 	}
 }
 
@@ -457,7 +499,7 @@ func TestYearlyAttachThroughTheClient(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "belongs to a different Claude account than Work") {
 		t.Errorf("a 409 came back as %v, want the panel's own message", err)
 	}
-	f.err[yearlyTok] = errors.New("the probe got HTTP 500")
+	f.setErr(yearlyTok, errors.New("the probe got HTTP 500"))
 	_, err = c.AttachYearly(context.Background(), "Work", "work@example.com", yearlyTok, "org-1")
 	if err == nil || !strings.Contains(err.Error(), "could not be checked with Anthropic") {
 		t.Errorf("a 502 came back as %v, want the panel's own message", err)
@@ -498,8 +540,8 @@ func TestYearlyContributeRefusesAMarkedCredential(t *testing.T) {
 	if len(after.Accounts) != len(before.Accounts) || len(after.Activity) != len(before.Activity) {
 		t.Errorf("accounts %d->%d, activity %d->%d: a refusal must create and log nothing", len(before.Accounts), len(after.Accounts), len(before.Activity), len(after.Activity))
 	}
-	if len(f.calls) != 0 {
-		t.Errorf("probeToken was called: %v", f.calls)
+	if len(f.counts()) != 0 {
+		t.Errorf("probeToken was called: %v", f.counts())
 	}
 }
 
@@ -564,8 +606,8 @@ func TestYearlyNormalSignInTokenIsRefused(t *testing.T) {
 	if msg, _ := body["error"].(string); code != 502 || !strings.Contains(msg, "Try again") {
 		t.Errorf("an unreadable scope = %d %v, want 502 Try again", code, body)
 	}
-	if len(f.calls) != 0 {
-		t.Errorf("probeToken was called before the scope was known: %v", f.calls)
+	if len(f.counts()) != 0 {
+		t.Errorf("probeToken was called before the scope was known: %v", f.counts())
 	}
 	if string(h.storedCredential(id)) != stored {
 		t.Error("a refused token changed the stored login")
@@ -579,23 +621,23 @@ func TestYearlyLiveLoginCheckFailureIsNotOverruledByTheMachine(t *testing.T) {
 	f := fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
 	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
 
-	f.err["at-live"] = errors.New("the probe got HTTP 529")
+	f.setErr("at-live", errors.New("the probe got HTTP 529"))
 	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
 	if msg, _ := body["error"].(string); code != 502 || !strings.Contains(msg, "Try again") {
 		t.Errorf("a failed check of the live login = %d %v, want 502 Try again", code, body)
 	}
-	if LoginKind(h.storedCredential(id)) != "" || f.calls["at-live"] != 1 {
-		t.Errorf("kind %q, live login probed %d times: want nothing stored and one probe", LoginKind(h.storedCredential(id)), f.calls["at-live"])
+	if LoginKind(h.storedCredential(id)) != "" || f.count("at-live") != 1 {
+		t.Errorf("kind %q, live login probed %d times: want nothing stored and one probe", LoginKind(h.storedCredential(id)), f.count("at-live"))
 	}
 
-	delete(f.err, "at-live")
-	f.orgs["at-live"] = ""
+	f.setErr("at-live", nil)
+	f.setOrg("at-live", "")
 	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1"); code != 502 {
 		t.Errorf("a reply with no organization = %d %v, want 502", code, body)
 	}
 
 	// Anthropic's own refusal: the login is dead, so the machine's copy decides.
-	f.err["at-live"] = fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused)
+	f.setErr("at-live", fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused))
 	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9"); code != 409 {
 		t.Errorf("a refused login, machine org-9 against token org-1 = %d %v, want 409", code, body)
 	}
