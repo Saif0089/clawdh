@@ -6,8 +6,9 @@ export function fmtNum(n: number): string {
   return String(n);
 }
 
-// modelLabel folds a dated model id into its family name. Models are named,
-// never colour-coded: on the boards colour is reserved for a window's state.
+// modelLabel folds a dated model id into its family name. On the usage lists a
+// person's bar is split by these families, each in its own colour (below); a
+// window's green/amber/red still only ever means how full it is.
 const MODEL_FAMILIES: [RegExp, string][] = [
   [/fable|mythos/, "Fable / Mythos"], [/opus/, "Opus"], [/sonnet/, "Sonnet"], [/haiku/, "Haiku"], [/unknown/, "Unknown"],
 ];
@@ -15,6 +16,34 @@ export function modelLabel(m: string): string {
   const lm = (m || "").toLowerCase();
   for (const [test, label] of MODEL_FAMILIES) if (test.test(lm)) return label;
   return m || "?";
+}
+
+// The colour of each model family on the person bars. Picked by the user:
+// Fable / Mythos hard red, Opus slate blue, Sonnet teal, Haiku grey. Opus is a
+// muted blue (#5B7DB1), not CSS slateblue, which reads violet beside teal and red.
+export const MODEL_COLORS: Record<string, string> = {
+  "Fable / Mythos": "#DC2626", Opus: "#5B7DB1", Sonnet: "#14B8A6", Haiku: "#8B95A3", Other: "#CBD5E1",
+};
+export const MODEL_ORDER = ["Fable / Mythos", "Opus", "Sonnet", "Haiku", "Other"];
+
+// A slice is one model family's part of a person's weighted tokens; frac is its
+// share of that person's total, and the slices of one person sum to 1.
+export interface Slice { family: string; weighted: number; frac: number }
+
+// modelSlices folds a person's per-model usage into family slices in MODEL_ORDER.
+// Anything outside the four families (Unknown, an odd id) becomes "Other"; empty
+// slices are dropped.
+export function modelSlices(models: { model: string; weighted: number }[]): Slice[] {
+  const by = new Map<string, number>();
+  for (const m of models || []) {
+    if (!(m.weighted > 0)) continue;
+    let fam = modelLabel(m.model);
+    if (!MODEL_ORDER.includes(fam) || fam === "Other") fam = "Other";
+    by.set(fam, (by.get(fam) || 0) + m.weighted);
+  }
+  const total = [...by.values()].reduce((a, v) => a + v, 0);
+  if (total <= 0) return [];
+  return MODEL_ORDER.filter((f) => by.has(f)).map((f) => ({ family: f, weighted: by.get(f)!, frac: by.get(f)! / total }));
 }
 
 // pct renders a 0..1 fraction as a friendly whole/one-decimal percent.
@@ -138,10 +167,11 @@ export function spanWords(ms: number): string {
 
 // loginEndLine is the card's line about a sign-in's hard end: when, and how long
 // is left. tone says how loud to be: a week or less warns, past the end is red.
-export function loginEndLine(iso?: string): { text: string; tone: "calm" | "warn" | "crit" } | null {
+export function loginEndLine(iso?: string, kind?: string): { text: string; tone: "calm" | "warn" | "crit" } | null {
   const at = pktMoment(iso);
   if (!iso || !at) return null;
   const left = new Date(iso).getTime() - Date.now();
-  if (left <= 0) return { text: `Sign-in ended ${at} · ${spanWords(left)} ago`, tone: "crit" };
-  return { text: `Sign-in ends ${at} · in ${spanWords(left)}`, tone: left <= 7 * 86400e3 ? "warn" : "calm" };
+  const head = kind === "yearly" ? "One-year sign-in" : "Sign-in";
+  if (left <= 0) return { text: `${head} ended ${at} · ${spanWords(left)} ago`, tone: "crit" };
+  return { text: `${head} ends ${at} · in ${spanWords(left)}`, tone: left <= 7 * 86400e3 ? "warn" : "calm" };
 }
