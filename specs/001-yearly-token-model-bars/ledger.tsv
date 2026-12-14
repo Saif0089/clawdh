@@ -1,0 +1,8 @@
+time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	cache_write	turns	dollars	note
+15:23	start	-	-	-	-	0	0	0	ok	0	0	0	0	0	0	1797243819
+15:23	facts	-	setup	haiku	medium	1	41338	2	ok	22	6228	344895	40439	11	0.0147	worktree + npm ci 17s
+15:28	facts	-	scout	haiku	medium	1	114078	4	ok	74	26193	2553228	107974	37	0.1109	board, gateway, panel, local page located
+15:33	facts	-	capacity	haiku	medium	1	56311	5	ok	18	11294	348122	49929	9	0.0191	slots 1, check 226s
+15:47	plan	-	plan	opus	xhigh	1	214308	19	ok	140	99756	7303718	211383	70	5.1475	16 cards, 7 units
+15:48	check	-	plan-check	sonnet	medium	1	61566	1	fix	24	6938	443924	59945	12	0.3536	11/16 ready
+15:51	plan	-	plan	opus	xhigh	2	239505	3	ok	164	116984	9765918	237842	81	6.1963	repaired T4 T7 T10 T13 T15
