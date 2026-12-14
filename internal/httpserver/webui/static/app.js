@@ -264,6 +264,7 @@ function buildCardMenu(node, row) {
   const menu = node.querySelector(".kebab");
   const connectBtn = node.querySelector(".connect-btn");
   const shareBtn = node.querySelector(".share-btn");
+  const yearlyBtn = node.querySelector(".yearly-btn");
   const withdrawBtn = node.querySelector(".withdraw-btn");
   const renameBtn = node.querySelector(".rename-btn");
   const removeBtn = node.querySelector(".remove-btn");
@@ -273,6 +274,7 @@ function buildCardMenu(node, row) {
     // it back, and only if you were the one who put it there.
     connectBtn.remove();
     shareBtn.remove();
+    yearlyBtn.remove();
     renameBtn.remove();
     removeBtn.remove();
     if (share.contributed && share.accountId) {
@@ -300,6 +302,8 @@ function buildCardMenu(node, row) {
     shareBtn.disabled = true;
     shareBtn.title = "Sign this account in first, then it can be shared.";
   }
+
+  yearlyBtn.addEventListener("click", () => openYearlyDialog(account, login));
 
   if (share && share.contributed && share.accountId) {
     withdrawBtn.hidden = false;
@@ -347,7 +351,12 @@ document.addEventListener("keydown", (e) => {
 function endMoment(when) {
   const d = new Date(when);
   if (isNaN(d) || d.getFullYear() < 2000) return "";
-  return d.toLocaleString("en-US", { timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })
+  // The year is named only when the date is more than 180 days from now (past
+  // or future): a one-year end without it ("Tue, Dec 14") reads as today, while
+  // a four-week end keeps the short form even across New Year.
+  const opts = { timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true };
+  if (Math.abs(d.getTime() - Date.now()) > 180 * 86400e3) opts.year = "numeric";
+  return d.toLocaleString("en-US", opts)
     .replace(/\s(AM|PM)$/, (m) => m.toLowerCase()) + " PKT";
 }
 
@@ -370,17 +379,23 @@ function spanWords(ms) {
 function showLoginEnd(card, share, canFix, login) {
   const line = card.querySelector(".login-end-line");
   if (!line) return;
+  const yearly = !!(share && share.window && share.window.loginKind === "yearly");
   const when = (share && share.window && share.window.loginEndsAt) || (login && login.endsAt) || "";
   const at = when ? endMoment(when) : "";
   const left = at ? new Date(when).getTime() - Date.now() : NaN;
   if (!at || isNaN(left)) { line.hidden = true; return; }
   const soon = left <= 7 * 24 * 3600e3;
-  const fix = canFix
-    ? "Choose Reconnect on this card to sign in again, then Refresh on the panel."
-    : "Whoever added it needs to sign in again and refresh it on the panel.";
+  const fix = yearly
+    ? (canFix
+      ? "Choose One-year sign-in on this card to make a new one."
+      : "Whoever added it needs to make a new one-year sign-in for it.")
+    : (canFix
+      ? "Choose Reconnect on this card to sign in again, then Refresh on the panel."
+      : "Whoever added it needs to sign in again and refresh it on the panel.");
   line.hidden = false;
   line.className = "login-end-line" + (left <= 0 ? " crit" : soon ? " warn" : "");
-  const head = left <= 0 ? `Sign-in ended ${at} \u00b7 ${spanWords(left)} ago` : `Sign-in ends ${at} \u00b7 in ${spanWords(left)}`;
+  const noun = yearly ? "One-year sign-in" : "Sign-in";
+  const head = left <= 0 ? `${noun} ended ${at} \u00b7 ${spanWords(left)} ago` : `${noun} ends ${at} \u00b7 in ${spanWords(left)}`;
   line.textContent = soon ? head + ". " + fix : head;
 }
 
@@ -858,16 +873,25 @@ function prettyURL(u) { try { return new URL(u).host; } catch { return u; } }
 const shareDialog = document.getElementById("share-dialog");
 let shareTarget = null;
 
-// openShareDialog asks for one confirmation and nothing else: the login goes to
-// the panel this machine is joined to, as the person it joined as. A machine
-// joined to no panel is told what to do instead of shown a form.
-async function openShareDialog(account, login, there) {
+// enrolledPanel is the panel this machine is joined to, or null after telling
+// the person what to do: a machine joined to no panel gets instructions, not a
+// form that cannot work.
+async function enrolledPanel() {
   let st = null;
   try { st = await api("/api/panel"); } catch (_) {}
   if (!st || !st.enrolled) {
     alert("This machine isn't connected to a panel yet.\n\nAsk the panel's admin for an invite link and paste it under “Got an invite?” — after that, adding a login is one click.");
-    return;
+    return null;
   }
+  return st;
+}
+
+// openShareDialog asks for one confirmation and nothing else: the login goes to
+// the panel this machine is joined to, as the person it joined as. A machine
+// joined to no panel is told what to do instead of shown a form.
+async function openShareDialog(account, login, there) {
+  const st = await enrolledPanel();
+  if (!st) return;
   shareTarget = { account, login };
   const who = login.email || account.name;
   // Handing up the sign-in the panel already holds changes nothing, so the two
@@ -877,7 +901,10 @@ async function openShareDialog(account, login, there) {
   const localEnd = login.endsAt ? new Date(login.endsAt) : null;
   let blocked = false;
   let comparison = "";
-  if (there && panelEnd && localEnd) {
+  const yearlyThere = !!(there && there.window && there.window.loginKind === "yearly");
+  if (yearlyThere) {
+    comparison = `\n\nThe panel holds a one-year sign-in for this account${panelEnd ? ` (it ends ${endMoment(panelEnd)})` : ""}. Handing up this four-week sign-in replaces it.`;
+  } else if (there && panelEnd && localEnd) {
     if (localEnd.getTime() <= panelEnd.getTime() + 60e3) {
       blocked = true;
       comparison = `\n\nThe sign-in on this machine ends ${endMoment(localEnd)} — the same one the panel already holds (it ends ${endMoment(panelEnd)}), so refreshing would change nothing. First choose Reconnect on this card and sign in again; then come back here.`;
@@ -1100,6 +1127,164 @@ function cancelLogin(accountId) {
 }
 window.addEventListener("pagehide", () => {
   if (activeLoginAccountId && !loginFinished) cancelLogin(activeLoginAccountId);
+});
+
+// --- one-year sign-in -------------------------------------------------
+
+// A one-year sign-in is made by `claude setup-token`, which clawdh runs in the
+// background. The person approves the link in the browser profile that is
+// signed in to the account, and pastes back the code the browser shows. The
+// token itself never comes to this page: clawdh puts it on the panel and only
+// reports how that went.
+
+const yearlyDialog = document.getElementById("yearly-dialog");
+const yearlyStatus = document.getElementById("yearly-status");
+const yearlyErr = document.getElementById("yearly-err");
+const yearlyLinkBox = document.getElementById("yearly-link-box");
+const yearlyLink = document.getElementById("yearly-link");
+const yearlyForm = document.getElementById("yearly-form");
+const yearlyCode = document.getElementById("yearly-code");
+const yearlyCancelBtn = document.getElementById("yearly-cancel");
+
+let yearlySource = null;
+let yearlyAccount = null;   // the account being given the sign-in
+let yearlyCodeSent = false; // the code has gone: the hand-over cannot be undone
+let yearlyDone = false;     // the attempt reached an end
+let yearlySending = false;  // a code is on its way to clawdh
+// Accounts whose code was already sent: reopening the dialog for one of them
+// must not offer the link, the code box or Cancel again.
+const yearlyCodeSentFor = new Set();
+
+const YEARLY_ADDING = "Checking the token with Anthropic… The token is already being added to the panel; closing this window does not undo that.";
+
+async function openYearlyDialog(account, login) {
+  const st = await enrolledPanel();
+  if (!st) return;
+  const who = (login && login.email) || account.name;
+  yearlyAccount = account;
+  yearlyCodeSent = yearlyCodeSentFor.has(account.id);
+  yearlyDone = false;
+  yearlySending = false;
+  document.getElementById("yearly-title").textContent = `Give ${account.name} a one-year sign-in`;
+  document.getElementById("yearly-note").textContent =
+    `1. Open the link in the browser profile that is signed in to ${who}, and approve.\n2. Claude then shows a code: paste it below.\n\n`
+    + "clawdh keeps the token it makes itself (you never see it) and puts it on the panel in place of this account's four-week sign-in. "
+    + "The account, the people using it and its history stay as they are, and nothing changes in how anyone runs it, in a terminal or an editor.";
+  yearlyStatus.textContent = yearlyCodeSent ? YEARLY_ADDING : "Starting…";
+  yearlyErr.textContent = "";
+  yearlyLinkBox.hidden = true;
+  yearlyForm.hidden = true;
+  yearlyCode.value = "";
+  document.getElementById("yearly-go").disabled = false;
+  yearlyCancelBtn.textContent = yearlyCodeSent ? "Close" : "Cancel";
+  if (!yearlyDialog.open) yearlyDialog.showModal();
+  startYearly(account);
+}
+
+function startYearly(account) {
+  // After the code was sent the attempt is already running: only listen to it,
+  // never start another.
+  const begin = yearlyCodeSent ? Promise.resolve() : api(`/api/accounts/${account.id}/yearly`, { method: "POST" });
+  begin
+    .then(() => {
+      if (yearlyAccount !== account) return;
+      const es = new EventSource(`/api/accounts/${account.id}/yearly/events`);
+      yearlySource = es;
+      es.addEventListener("message", (e) => {
+        let ev;
+        try { ev = JSON.parse(e.data); } catch (_) { return; }
+        handleYearlyEvent(ev);
+      });
+      es.addEventListener("error", () => {
+        if (es.readyState === EventSource.CLOSED && !yearlyDone) {
+          finishYearly("Lost the connection to clawdh.", "Close this and try again.");
+        }
+      });
+    })
+    .catch((err) => { if (yearlyAccount === account) finishYearly("Could not start.", err.message); });
+}
+
+function handleYearlyEvent(ev) {
+  switch (ev.type) {
+    case "url":
+      if (yearlyCodeSent) break;
+      yearlyStatus.textContent = "Waiting for the code…";
+      yearlyLink.href = ev.url;
+      yearlyLink.textContent = ev.url;
+      yearlyLinkBox.hidden = false;
+      yearlyForm.hidden = false;
+      break;
+    case "attached": {
+      const ends = ev.endsAt ? endMoment(ev.endsAt) : "";
+      finishYearly(`${yearlyAccount.name} now runs on a one-year sign-in.` + (ends ? ` It ends ${ends}.` : ""), "");
+      refreshPanel();
+      refreshAccounts();
+      break;
+    }
+    case "failed": finishYearly("The one-year sign-in did not finish.", ev.message || "unknown error"); break;
+    case "timeout": finishYearly("Timed out waiting for the code.", ev.message || "You can try again."); break;
+  }
+}
+
+function finishYearly(status, err) {
+  yearlyDone = true;
+  if (yearlyAccount) yearlyCodeSentFor.delete(yearlyAccount.id);
+  yearlyStatus.textContent = status;
+  yearlyErr.textContent = err;
+  yearlyLinkBox.hidden = true;
+  yearlyForm.hidden = true;
+  yearlyCancelBtn.textContent = "Close";
+  if (yearlySource) { yearlySource.close(); yearlySource = null; }
+}
+
+async function submitYearlyCode() {
+  const code = yearlyCode.value.trim();
+  if (!code || !yearlyAccount || yearlySending) return;
+  yearlyErr.textContent = "";
+  yearlySending = true;
+  document.getElementById("yearly-go").disabled = true;
+  try {
+    await api(`/api/accounts/${yearlyAccount.id}/yearly/code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+  } catch (err) {
+    yearlyErr.textContent = "Could not use that code: " + err.message;
+    yearlySending = false;
+    document.getElementById("yearly-go").disabled = false;
+    return;
+  }
+  yearlySending = false;
+  // From here the token is made and handed to the panel whatever this window
+  // does, so cancelling would only look like it undid something.
+  yearlyCodeSent = true;
+  if (yearlyAccount) yearlyCodeSentFor.add(yearlyAccount.id);
+  yearlyCode.value = "";
+  yearlyForm.hidden = true;
+  yearlyLinkBox.hidden = true;
+  yearlyStatus.textContent = YEARLY_ADDING;
+  yearlyCancelBtn.textContent = "Close";
+}
+
+function cancelYearly(accountId) {
+  const path = `/api/accounts/${accountId}/yearly/cancel`;
+  if (navigator.sendBeacon && navigator.sendBeacon(path, new Blob([], { type: "text/plain" }))) return;
+  api(path, { method: "POST", keepalive: true }).catch(() => {});
+}
+
+yearlyForm.addEventListener("submit", (e) => { e.preventDefault(); submitYearlyCode(); });
+yearlyCancelBtn.addEventListener("click", () => yearlyDialog.close());
+document.getElementById("yearly-copy").addEventListener("click", (e) => {
+  if (yearlyLink.href) copyToClipboard(yearlyLink.href, e.currentTarget);
+});
+yearlyDialog.addEventListener("close", () => {
+  if (yearlySource) { yearlySource.close(); yearlySource = null; }
+  if (yearlyAccount && !yearlyDone && !yearlyCodeSent) cancelYearly(yearlyAccount.id);
+  yearlyAccount = null;
+});
+window.addEventListener("pagehide", () => {
+  if (yearlyAccount && !yearlyDone && !yearlyCodeSent) cancelYearly(yearlyAccount.id);
 });
 
 // --- staying current --------------------------------------------------

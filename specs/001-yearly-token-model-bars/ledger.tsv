@@ -36,3 +36,8 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 18:27	check	U5	recheck-U5	haiku	high	1	49867	1	ok	24	8848	415649	44441	12	0.0175	F1 TRUE
 18:31	fix	U5	fix-U5	sonnet	high	2	43964	4	ok	24	4447	397971	38229	12	0.2372	delete cancels yearly
 18:40	merge	U5	integrate-U5	haiku	medium	1	38627	5	ok	26	6591	392813	32893	13	0.0138	GREEN 0c3526b
+19:01	build	U6	B-U6	sonnet	high	1	111762	20	ok	98	26089	3703505	104672	49	1.0501	T13 T14 pass; 4 webkit fails (2 pre-existing)
+19:22	review	U6	review-U6	opus	high	1	80831	21	fix	62	20922	1619218	74369	31	1.3375	no year; reopen; double submit; webkit fails pre-existing
+19:24	check	U6	recheck-U6	haiku	high	1	58474	2	ok	32	16023	609587	52940	16	0.0247	3 TRUE
+19:43	fix	U6	fix-U6	sonnet	high	2	60932	19	ok	38	11655	779352	54668	18	0.4132	3 fixed; full suite not run
+20:01	fix	U6	fix-U6	sonnet	high	3	67610	4	ok	50	14411	1092709	61717	23	0.5003	round 2: year beyond 180 d

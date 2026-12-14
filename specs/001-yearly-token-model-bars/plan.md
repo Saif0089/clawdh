@@ -268,7 +268,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestYearlySignInRefusedByThePanelSaysWhy (409 message arrives as failed); TestYearlySignInNeedsAnEnrolledPanel (400, claude not started); TestYearlySignInNeedsTheAccountsOrganization (400).
   Check: `go test -count=1 -run Yearly -v ./internal/httpserver/` -> 4 PASS
 
-- [ ] T13 The local page: "One-year sign-in" on each account card   [routine]   [Sonnet · high]
+- [x] T13 The local page: "One-year sign-in" on each account card   [routine]   [Sonnet · high]
   Files: internal/httpserver/webui/static/index.html (new `<dialog id="yearly-dialog">`, built like `<dialog id="share-dialog">` at :289 with the same classes, so style.css needs no change), app.js (buildCardMenu :262, wireMenu :322, new functions), test/browser/ui.spec.js
   Change: a menu item `yearly-btn` "One-year sign-in…" after Reconnect on every card that has a local account (not on share-only cards). Not enrolled -> the same alert as openShareDialog.
   Dialog ids: yearly-title, yearly-note, yearly-link (a, target _blank), yearly-copy, yearly-form, yearly-code, yearly-go, yearly-status, yearly-err, yearly-cancel.
@@ -285,7 +285,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   `page.content()` never contains "sk-ant-oat01". In a finally: delete panel-client.json and the account, close the fake panel, so later tests see an unenrolled machine.
   Check: `cd test/browser && npx playwright test ui.spec.js -g "one-year"` -> passed (chromium, webkit); the whole ui.spec.js still passes.
 
-- [ ] T14 The local page names the kind and does not block switching back   [routine]   [Sonnet · high]
+- [x] T14 The local page names the kind and does not block switching back   [routine]   [Sonnet · high]
   Files: internal/httpserver/webui/static/app.js (openShareDialog, showLoginEnd), test/browser/ui.spec.js
   Change: openShareDialog: when `there.window.loginKind === "yearly"`, not blocked, comparison "\n\nThe panel holds a one-year sign-in for this account (it ends <endMoment(panelEnd)>). Handing up this four-week sign-in replaces it.";
   four-week accounts keep today's text. showLoginEnd: when the share's window loginKind is "yearly", the head reads "One-year sign-in ends <at> · in <span>" / "One-year sign-in ended <at> · <span> ago",

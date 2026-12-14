@@ -518,7 +518,7 @@ select:disabled { opacity: .55; cursor: default; }
 .login-end-line { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
 .login-end-line.warn { color: var(--warn); }
 .login-end-line.crit { color: var(--crit); }
-#share-note { white-space: pre-line; }
+#share-note, #yearly-note { white-space: pre-line; }
 
 .card-actions {
   display: flex; gap: 8px; flex-wrap: wrap;
@@ -582,13 +582,13 @@ dialog input[type="text"], dialog input[type="url"], dialog input[type="password
 .dialog-note { margin: -4px 0 16px; color: var(--faint); font-size: 13px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
-#login-url-box {
+#login-url-box, #yearly-link-box {
   margin: 12px 0; padding: 12px; background: var(--sunken);
   border: 1px solid var(--line); border-radius: 9px;
 }
-#login-url { display: block; word-break: break-all; color: var(--primary); font-size: 13.5px; margin-bottom: 10px; }
-#login-status { color: var(--muted); font-size: 14.5px; }
-#login-code-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+#login-url, #yearly-link { display: block; word-break: break-all; color: var(--primary); font-size: 13.5px; margin-bottom: 10px; }
+#login-status, #yearly-status { color: var(--muted); font-size: 14.5px; }
+#login-code-form, #yearly-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 @media (prefers-reduced-motion: reduce) { .bar-fill { transition: none; } }
 
