@@ -42,3 +42,7 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 19:43	fix	U6	fix-U6	sonnet	high	2	60932	19	ok	38	11655	779352	54668	18	0.4132	3 fixed; full suite not run
 20:01	fix	U6	fix-U6	sonnet	high	3	67610	4	ok	50	14411	1092709	61717	23	0.5003	round 2: year beyond 180 d
 20:12	merge	U6	integrate-U6	haiku	medium	1	38179	3	ok	34	6553	522140	32435	17	0.0150	GREEN a102e3d
+20:16	build	U7	B-U7	sonnet	high	1	72697	4	ok	38	16673	877472	66962	18	0.5224	T15 pass 4/4
+20:21	review	U7	review-U7	opus	high	1	78977	4	fix	54	20738	1411476	72389	27	1.2764	stale readout; keyboard/tiny slices; rounding
+20:22	check	U7	recheck-U7	haiku	high	1	60366	1	ok	26	13427	537604	55226	13	0.0231	3 TRUE
+20:32	fix	U7	fix-U7	sonnet	high	2	66782	9	ok	32	17710	743718	60121	16	0.4920	3 fixed, 14/14

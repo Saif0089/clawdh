@@ -294,7 +294,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   Refresh on the panel is enabled and its note says "one-year sign-in".
   Check: `cd test/browser && npx playwright test ui.spec.js -g "one-year"` -> passed
 
-- [ ] T15 Both usage lists: each person's bar split by model; rebuild the bundle (one step, T16 folded in)   [routine]   [Sonnet · high]
+- [x] T15 Both usage lists: each person's bar split by model; rebuild the bundle (one step, T16 folded in)   [routine]   [Sonnet · high]
   Files: web/src/format.ts (MODEL_COLORS, MODEL_ORDER, Slice, modelSlices, loginEndLine, comment at :10), web/src/UsageBoard.tsx (new SplitBar and ModelKey; ShareRow; TokenRow; AccountCard; the "Everyone" section; bottom legend; top comment),
   web/src/Tour.tsx (:230 copy), web/src/api.ts (Account.loginKind?: string), web/src/App.tsx (:425), test/browser/panel-board.spec.js (new), panel/webui/index.html and panel/webui/assets/* (rebuilt; old hashed files removed, new added, staged by path)
   Change: format.ts: `export const MODEL_COLORS: Record<string,string> = {"Fable / Mythos":"#DC2626", Opus:"#5B7DB1", Sonnet:"#14B8A6", Haiku:"#8B95A3", Other:"#CBD5E1"}`;
