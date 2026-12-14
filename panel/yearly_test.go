@@ -730,3 +730,35 @@ func TestYearlyBrokenLoginSaysMakeANewOneYearSignIn(t *testing.T) {
 		t.Errorf("four-week notice = %q, want today's string", b)
 	}
 }
+
+func TestYearlyAttachClientOutwaitsBothProbes(t *testing.T) {
+	if attachYearlyTimeout < 3*yearlyProbeTimeout+10*time.Second {
+		t.Errorf("attachYearlyTimeout %v must outlast the panel's three calls of %v each", attachYearlyTimeout, yearlyProbeTimeout)
+	}
+
+	h := newHarness(t)
+	h.setUp()
+	_, hassan := h.join("Hassan", "hassan-mbp")
+	_, token, deviceID := h.joinDevice("Alice", "alice-mbp")
+	cfg := ClientConfig{Server: h.srv.URL, DeviceID: deviceID, Token: token, PersonName: "Alice"}
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	h.addFourWeek(hassan, "Team", "team@example.com", "at-live")
+	slow := probeToken
+	probeToken = func(ctx context.Context, tok string) (gateway.ProbeResult, error) {
+		time.Sleep(150 * time.Millisecond)
+		return slow(ctx, tok)
+	}
+	old := attachYearlyTimeout
+	t.Cleanup(func() { attachYearlyTimeout = old })
+
+	c := &Client{Config: cfg}
+	attachYearlyTimeout = 200 * time.Millisecond
+	if _, err := c.AttachYearly(context.Background(), "Team", "team@example.com", yearlyTok, ""); err == nil {
+		t.Error("two probes of 150 ms against a 200 ms wait: want an error, the wait is attachYearlyTimeout")
+	}
+	attachYearlyTimeout = 2 * time.Second
+	got, err := c.AttachYearly(context.Background(), "Team", "team@example.com", yearlyTok, "")
+	if err != nil || got.LoginKind != "yearly" {
+		t.Errorf("a 2 s wait = %+v, %v, want the one-year sign-in stored", got, err)
+	}
+}

@@ -414,6 +414,9 @@ func (c *Client) Contribute(ctx context.Context, name, email, plan string, crede
 	return out.Contributed, nil
 }
 
+// attachYearlyTimeout is how long AttachYearly waits for the panel. Tests change it.
+var attachYearlyTimeout = 45 * time.Second
+
 // AttachYearly puts a one-year token (from `claude setup-token`) on an account
 // the panel already has. The panel proves the token belongs to that account's
 // Claude account before it keeps it, and its reason for refusing comes back
@@ -435,7 +438,13 @@ func (c *Client) AttachYearly(ctx context.Context, name, email, token, organizat
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.Config.Token)
-	resp, err := c.http().Do(req)
+	// The panel makes up to three calls to Anthropic before it answers, so this
+	// waits longer than the 20 seconds every other call here does.
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: attachYearlyTimeout}
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return Contributed{}, err
 	}
