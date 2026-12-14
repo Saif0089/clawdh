@@ -48,24 +48,103 @@ func runUsagePoller(ctx context.Context, u *dbUpstream) {
 func pollUsageOnce(ctx context.Context, u *dbUpstream, client *usage.Client) {
 	d := u.snapshot()
 	for _, acct := range d.Accounts {
-		if !acct.HasLogin() || u.knownEnded(acct) {
-			continue
-		}
-		if err := pollAccountUsage(ctx, u, client, acct); err != nil {
-			var rl *usage.RateLimited
-			if errors.As(err, &rl) {
-				log.Printf("usage: Anthropic is rate-limiting usage reads for %s; next round waits", acct.Name)
-				return // the whole endpoint is throttled, not this one login
-			}
-			if gateway.IsLoginExpired(err) {
-				// Its sign-in is over. Say so once and stop asking the token
-				// service every round; a re-added login is read again.
-				u.markEnded(acct, err)
-				continue
-			}
-			log.Printf("usage: reading %s: %v", acct.Name, err)
+		if pollOne(ctx, u, client, acct) {
+			return // the whole endpoint is throttled, not this one login
 		}
 	}
+}
+
+// pollOne reads one account. It reports stop when Anthropic is rate-limiting
+// usage reads, so the rest of the round waits for the next one.
+//
+// It reads the account as last read, not the round's copy: a login replaced
+// since the round began is neither rebuilt nor probed.
+func pollOne(ctx context.Context, u *dbUpstream, client *usage.Client, acct panel.Account) (stop bool) {
+	acct, ok := u.newest(acct)
+	if !ok {
+		return false
+	}
+	if !acct.HasLogin() {
+		return false
+	}
+	if u.isYearly(acct) {
+		ended := u.knownEnded(acct)
+		if ended && !u.yearlyWatchAgain(acct.ID, time.Now()) {
+			return false
+		}
+		// A one-year token cannot read the usage page (it lacks the profile
+		// scope): its week comes off the reply to a 1-token probe instead.
+		err := probeYearly(ctx, u, acct)
+		switch {
+		case err == nil:
+			if ended {
+				u.clearEnded(acct.ID)
+			}
+		case errors.Is(err, gateway.ErrTokenRefused):
+			u.markYearlyRefused(acct, err)
+		case errors.Is(err, gateway.ErrNoRefreshToken):
+			u.markEndedWith(acct, err, yearlyEndedNote)
+		default:
+			// A passing failure: only logged, so the next round probes again
+			// (an ended mark and its time stay as they were).
+			log.Printf("usage: probing %s: %v", acct.Name, err)
+		}
+		return false
+	}
+	if u.knownEnded(acct) {
+		return false
+	}
+	if err := pollAccountUsage(ctx, u, client, acct); err != nil {
+		var rl *usage.RateLimited
+		if errors.As(err, &rl) {
+			log.Printf("usage: Anthropic is rate-limiting usage reads for %s; next round waits", acct.Name)
+			return true
+		}
+		if gateway.IsLoginExpired(err) {
+			// Its sign-in is over. Say so once and stop asking the token
+			// service every round; a re-added login is read again.
+			u.markEnded(acct, err)
+			return false
+		}
+		log.Printf("usage: reading %s: %v", acct.Name, err)
+	}
+	return false
+}
+
+// probeYearly keeps a one-year account's weekly reading fresh while nobody is
+// using it: when no reading came in for a poll interval (traffic brings one on
+// every reply), one 1-token request is sent and its reply headers read. The
+// probe goes straight to Anthropic, not through the proxy, so it is never
+// metered to anyone.
+func probeYearly(ctx context.Context, u *dbUpstream, acct panel.Account) error {
+	if !u.readingDue(acct, time.Now()) {
+		return nil
+	}
+	mgr, err := u.managerFor(acct)
+	if err != nil {
+		return err
+	}
+	tok, err := mgr.Token(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := u.probe(ctx, tok)
+	// The login may have been replaced while the probe ran: its answer is about
+	// a token no longer stored, so it is dropped, whatever it was.
+	if cur, ok := u.newest(acct); !ok || string(cur.Credential) != string(acct.Credential) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !res.HasWindows {
+		return errors.New("the probe reply carried no weekly reading")
+	}
+	// Empty, not nil: the four-week era's per-model bars are cleared, since a
+	// one-year token cannot read them.
+	u.RecordWindowsAndModels(acct.ID, res.Windows, []panel.ModelWindow{})
+	u.noteProbed(acct, time.Now())
+	return nil
 }
 
 func pollAccountUsage(ctx context.Context, u *dbUpstream, client *usage.Client, acct panel.Account) error {

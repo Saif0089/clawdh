@@ -147,7 +147,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   Test first: TestYearlyAttachThroughTheClient (harness server, enrolled client: Contributed.LoginKind "yearly"; a 409 comes back as the panel's own message).
   Check: `go test -count=1 -run Yearly ./panel/` -> ok
 
-- [ ] T7 The gateway picks up a one-year token at once, and leaves four-week rotation alone   [hard]   [Opus · high]
+- [x] T7 The gateway picks up a one-year token at once, and leaves four-week rotation alone   [hard]   [Opus · high]
   Files: cmd/clawdh-server/db.go (dbUpstream fields, newUpstream, managerFor, forget), cmd/clawdh-server/yearly_test.go (new)
   Change: fields `managerSeen map[string]string` (sealed credential the cached manager was last checked against) and `managerYearly map[string]bool`.
   managerFor: with a cached manager, if managerSeen[id] == string(acct.Credential) return it (today's fast path); otherwise set managerSeen[id], open
@@ -166,7 +166,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   then store y2 = YearlyCredential("sk-ant-oat01-y2","org-1", now); Resolve gives "sk-ant-oat01-y2", u.managers["acct1"] is a new pointer, and after u.flush() fakeDB.notes has no entry for acct1).
   Check: `go test -count=1 ./cmd/clawdh-server/` -> ok (every existing db_test still passes)
 
-- [ ] T8 The poller probes a one-year account when idle, never the usage endpoint   [hard]   [Opus · high]
+- [x] T8 The poller probes a one-year account when idle, never the usage endpoint   [hard]   [Opus · high]
   Files: cmd/clawdh-server/usagepoll.go (pollUsageOnce; new probeYearly), db.go (RecordWindows, markEnded, new helpers, newUpstream), dbwriter.go (notes, loginNote), db_test.go (fakeDB.RecordWindows records its calls), yearly_test.go;
   internal/gateway/gateway.go (loginMessage at :300 and two new message constants beside expiredMessage), internal/gateway/gateway_test.go,
   internal/gateway/probe.go (the status switch at :58 and the body read at :54), internal/gateway/probe_test.go (U1 is merged, so U3 owns these now)
@@ -208,7 +208,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   u.knownEnded(acct) is false, and Resolve(testMemberKey) still gives the stored one-year token.
   Check: `go test -count=1 ./cmd/clawdh-server/ ./internal/gateway/` -> ok, ok
 
-- [ ] T9 Real-token proof through the gateway code   [routine]   [Opus · high]
+- [x] T9 Real-token proof through the gateway code   [routine]   [Opus · high]
   Files: cmd/clawdh-server/yearly_real_test.go (new)
   Change: TestRealYearlyTokenThroughTheGateway, skipped unless CLAWDH_REAL_YEARLY_TOKEN_FILE is set. Reads the token (never logs it or anything containing it);
   builds a test upstream whose account holds panel.YearlyCredential(token, "", now) with a real u.probe; probeYearly records a window (SevenD in 0..1) and
@@ -420,3 +420,57 @@ From logs/review-U2.txt. Tier: the unit's own (Sonnet · high). Files: panel/yea
   Test first: TestYearlyContributeRefusesAMarkedCredential (credential = base64 of YearlyCredential("sk-ant-oat01-"+40 chars, "org-1", now): for the existing account -> 400, stored credential unchanged;
   for a new name -> 400 and the account list is unchanged; probeToken and tokenScope never called).
   Check: `go test -count=1 ./panel/` -> ok
+
+## Fix round 1 (U3)
+From logs/recheck-U3.txt (C1-C6, all TRUE; details in logs/review-U3.txt and logs/review2-U3.txt). One fixer, Opus · high, on unit/001-U3.
+Files: cmd/clawdh-server/db.go, cmd/clawdh-server/usagepoll.go, cmd/clawdh-server/yearly_test.go, panel/yearly_test.go (test-only). Build order: T7a, T8a, T8b, T8c, T6b.
+"Newest" below means the account as the gateway last read it: `u.data` (read under u.mu; every read lands there before any caller sees it, so it is never older than a caller's snapshot).
+Four-week accounts keep today's behaviour except that they too are read from the newest state, which is the same or later.
+
+- [x] T7a Only the newest stored credential builds a manager or gets probed   [hard]   [Opus · high]
+  Files: cmd/clawdh-server/db.go (managerFor :447-470; new newest), cmd/clawdh-server/usagepoll.go (pollUsageOnce; new pollOne; probeYearly), cmd/clawdh-server/yearly_test.go
+  Change: `func (u *dbUpstream) newest(acct panel.Account) (panel.Account, bool)` returns u.data's copy of the account (false when u.data no longer has it), locking u.mu;
+  managerFor, already holding u.mu, starts with `if cur, ok := u.data.Account(acct.ID); ok { acct = *cur }` and then runs today's code, so a caller's older copy can neither rebuild nor build from a replaced credential.
+  Move the body of pollUsageOnce's loop into `func pollOne(ctx context.Context, u *dbUpstream, client *usage.Client, acct panel.Account) (stop bool)` (stop = the rate-limited return);
+  pollOne starts with `acct, ok := u.newest(acct)` and returns false when !ok; pollUsageOnce loops over its snapshot calling pollOne and returns when it says stop.
+  probeYearly: after u.probe returns, take u.newest(acct) again; if the account is gone or its Credential differs from the probed one, drop the result: no RecordWindowsAndModels, no noteProbed, return nil (no mark either).
+  Test first (helpers as in T7's tests; `stale` = the account copied out of u.snapshot() before the change):
+  TestYearlyStaleRoundDoesNotUndoAOneYearToken (four-week at-1 served; store the one-year "sk-ant-oat01-y" and read it; Resolve gives it; managerFor(stale) returns the same manager pointer and its Token is "sk-ant-oat01-y";
+  pollOne(ctx, u, client, stale) leaves Resolve giving "sk-ant-oat01-y");
+  TestYearlyStaleRoundDoesNotProbeAFourWeekLogin (one-year stored and served; store sealedLogin(at-4w, rt-4w, +8 h) and read it; pollOne with the stale one-year copy: u.probe is never called and fakeDB has no
+  RecordWindows call with a non-nil empty models slice; Resolve gives at-4w; the usage client is pointed at a stub that answers one usage report);
+  TestYearlyProbeResultIsDroppedWhenTheLoginChangedMeanwhile (u.probe stores a four-week credential and reads it while it runs, then returns a reading: no RecordWindows call, knownEnded false).
+  Check: `go test -count=1 ./cmd/clawdh-server/` -> ok
+
+- [x] T8a Every request in flight when a one-year token is refused gets the one-year message   [routine]   [Opus · high]
+  Files: cmd/clawdh-server/db.go (Renew :285-304), cmd/clawdh-server/yearly_test.go
+  Change: in Renew, when there is no cached manager (a concurrent 401 already dropped it): take u.newest by ID (u.current().Account(accountID)); if it exists and panel.LoginKind of its opened credential is yearly,
+  m, err = u.managerFor(*that) and carry on exactly as with a cached manager (m.Renew answers ErrTokenRefused for the same refused token with no network call, or the newer stored token if one was put on meanwhile;
+  a refusal again does forget + collision(loginNote(err)), which is yearlyRefusedNote). Otherwise today's `fmt.Errorf("no login is open for account %s", accountID)`, unchanged.
+  Test first: TestYearlyInFlightRefusalsAllGetTheOneYearText (one-year account, Resolve once; u.Renew("acct1", token) -> errors.Is(err, gateway.ErrTokenRefused); u.Renew("acct1", token) again with the manager now gone ->
+  errors.Is(err, gateway.ErrTokenRefused) too, and after u.flush() the note is yearlyRefusedNote; with a newer one-year token stored and read before the second call, it returns that token);
+  TestYearlyRenewOfAFourWeekLoginWithNoManagerIsUnchanged (four-week acct1, no Resolve: err.Error() == "no login is open for account acct1").
+  Check: `go test -count=1 ./cmd/clawdh-server/` -> ok
+
+- [x] T8b A refused one-year account is watched again once it is shown to work, and re-checked hourly   [routine]   [Opus · high]
+  Files: cmd/clawdh-server/db.go (fields, newUpstream; new helpers), cmd/clawdh-server/usagepoll.go (pollOne), cmd/clawdh-server/yearly_test.go
+  Change: `const yearlyRecheckEvery = time.Hour`; field `yearlyRefusedAt map[string]time.Time` (under readMu). When pollOne marks a one-year account refused (markEndedWith ... yearlyRefusedNote) it also sets yearlyRefusedAt[id] = now.
+  pollOne's skip: a knownEnded four-week account is skipped exactly as today. A knownEnded one-year account: if lastReading[id] is after yearlyRefusedAt[id] (a member's request got a real reply from Anthropic since; the proxy records windows only on non-401 replies),
+  clear the mark (`func (u *dbUpstream) clearEnded(accountID string)` deletes endedLogins[id] under u.mu and yearlyRefusedAt[id] under readMu) and carry on with the normal one-year path; else if now - yearlyRefusedAt[id] < yearlyRecheckEvery skip;
+  else probe once more: success -> clearEnded and record as usual; refused again -> marked again with yearlyRefusedAt[id] = now; any other error -> logged, the mark and its time stay.
+  T8's TestYearlyRevokedTokenIsNotedAndNotProbedAgain still holds (the next round is inside the hour).
+  Test first: TestYearlyRefusedAccountIsWatchedAgainAfterTraffic (probe refuses: ended, probes 1; next round: probes 1; u.RecordWindows("acct1", ...) ; next round with the probe now answering: knownEnded false, probes 2);
+  TestYearlyRefusedAccountIsRecheckedHourly (refused; yearlyRefusedAt set 61 min back and lastReading older than it: next round probes (2); refused again: next round probes still 2);
+  TestYearlySupportLeavesAnEndedFourWeekLoginEnded (markEnded on four-week acct1, then RecordWindows, then a round: no manager built, as today).
+  Check: `go test -count=1 ./cmd/clawdh-server/` -> ok
+
+- [x] T8c The idle test's traffic step must fail without its code   [mechanical]   [Opus · high]
+  Files: cmd/clawdh-server/yearly_test.go (TestYearlyAccountIsProbedOnlyWhenIdle, the traffic step at :213-214)
+  Change: before `u.RecordWindows("acct1", ...)`, set lastReading["acct1"] (under readMu) to 5 minutes ago, so the next round would probe unless the traffic reading moved it; keep the assertion "no probe".
+  Test first: the changed step. Check: delete the three lines that note lastReading in RecordWindows (db.go:318-321), run `go test -count=1 -run TestYearlyAccountIsProbedOnlyWhenIdle ./cmd/clawdh-server/` -> FAIL;
+  restore them (`git diff -- cmd/clawdh-server/db.go` shows nothing from this step); run again -> ok.
+
+- [x] T6b The panel test fakes are safe under -race   [mechanical]   [Opus · high]
+  Files: panel/yearly_test.go (probeFake and fakeProbe :82-95; any other fake counter there that a handler goroutine writes, such as the tokenScope fake)
+  Change: probeFake gains `mu sync.Mutex`; the replaced probeToken locks it around reading err/orgs and `calls[token]++`; assertions read counts through `func (f *probeFake) count(token string) int` that locks. Same for the other fakes. No assertion changes.
+  Test first: none new. Check: `go test -race -count=1 -run Yearly ./panel/` -> ok with no "DATA RACE"; `go test -count=1 ./panel/` -> ok.

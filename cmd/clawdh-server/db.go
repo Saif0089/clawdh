@@ -29,16 +29,34 @@ type dbUpstream struct {
 	secret *panel.Secret
 	w      *writer
 
-	mu           sync.Mutex
-	data         panel.Data
-	dataAt       time.Time                   // when data was last read successfully
-	flight       *flight                     // the re-read in progress, if any
-	loadFailures int                         // consecutive failed re-reads
-	retryAt      time.Time                   // no re-read starts before this after a failure
-	managers     map[string]*gateway.Manager // accountID -> token manager
-	limitCache   map[string]limitCacheEntry  // person+account -> recent quota standing
-	failLogged   map[string]time.Time        // account name -> when its login failure was last logged
-	endedLogins  map[string]string           // account id -> the stored login the usage poller found ended
+	mu            sync.Mutex
+	data          panel.Data
+	dataAt        time.Time                   // when data was last read successfully
+	flight        *flight                     // the re-read in progress, if any
+	loadFailures  int                         // consecutive failed re-reads
+	retryAt       time.Time                   // no re-read starts before this after a failure
+	managers      map[string]*gateway.Manager // accountID -> token manager
+	managerSeen   map[string]string           // accountID -> the sealed credential its cached manager was last checked against
+	managerYearly map[string]bool             // accountID -> its cached manager serves a one-year token
+	limitCache    map[string]limitCacheEntry  // person+account -> recent quota standing
+	failLogged    map[string]time.Time        // account name -> when its login failure was last logged
+	endedLogins   map[string]string           // account id -> the stored login the usage poller found ended
+
+	// probe sends one 1-token request with a one-year token and reads its week
+	// off the reply (gateway.Probe; tests stand in their own).
+	probe func(ctx context.Context, token string) (gateway.ProbeResult, error)
+
+	// readMu guards when each account last had a weekly reading, from traffic or
+	// a probe, and which one-year token was last probed (probed: account id ->
+	// the sealed credential), so the poller probes a one-year account only when
+	// it is idle. Its own lock: RecordWindows runs on every forwarded response.
+	readMu      sync.Mutex
+	lastReading map[string]time.Time
+	probed      map[string]string
+	// yearlyRefusedAt: account id -> when a probe last found its one-year token
+	// refused, so the poller can tell a later good reading from an older one
+	// and re-check the token hourly (see yearlyWatchAgain).
+	yearlyRefusedAt map[string]time.Time
 }
 
 // panelDB is the part of the panel database the gateway uses besides the panel
@@ -93,14 +111,22 @@ func newDBUpstream(ctx context.Context, dsn, keyB64 string) (*dbUpstream, error)
 // one a start-up waits for. The background writer is not started here.
 func newUpstream(store *panel.Store, db panelDB, secret *panel.Secret) (*dbUpstream, error) {
 	u := &dbUpstream{
-		store:       store,
-		pg:          db,
-		secret:      secret,
-		w:           newWriter(),
-		managers:    map[string]*gateway.Manager{},
-		limitCache:  map[string]limitCacheEntry{},
-		failLogged:  map[string]time.Time{},
-		endedLogins: map[string]string{},
+		store:           store,
+		pg:              db,
+		secret:          secret,
+		w:               newWriter(),
+		managers:        map[string]*gateway.Manager{},
+		managerSeen:     map[string]string{},
+		managerYearly:   map[string]bool{},
+		limitCache:      map[string]limitCacheEntry{},
+		failLogged:      map[string]time.Time{},
+		endedLogins:     map[string]string{},
+		lastReading:     map[string]time.Time{},
+		probed:          map[string]string{},
+		yearlyRefusedAt: map[string]time.Time{},
+		probe: func(ctx context.Context, token string) (gateway.ProbeResult, error) {
+			return gateway.Probe(ctx, nil, token)
+		},
 	}
 	d, err := store.Load()
 	if err != nil {
@@ -267,7 +293,19 @@ func (u *dbUpstream) Renew(accountID, bad string) (string, error) {
 	m := u.managers[accountID]
 	u.mu.Unlock()
 	if m == nil {
-		return "", fmt.Errorf("no login is open for account %s", accountID)
+		// A one-year account's manager is dropped by the first of several
+		// requests refused at once. The others are answered from the stored
+		// token as well, so they get the one-year message too (or a newer
+		// one-year token put on meanwhile), not "no login is open".
+		d := u.current()
+		cur, ok := d.Account(accountID)
+		if !ok || !u.isYearly(*cur) {
+			return "", fmt.Errorf("no login is open for account %s", accountID)
+		}
+		var err error
+		if m, err = u.managerFor(*cur); err != nil {
+			return "", err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -291,7 +329,15 @@ func (u *dbUpstream) Record(ev gateway.Event) { u.w.event(ev) }
 // to be written before a response's first byte went back to the member. Nil
 // models: a response's headers carry the two totals and nothing per-model, so
 // whatever the usage poller last stored stands.
-func (u *dbUpstream) RecordWindows(accountID string, w gateway.Windows) { u.w.window(accountID, w) }
+//
+// It also notes when the account last had a reading, so the poller does not
+// probe a one-year account that traffic is keeping fresh.
+func (u *dbUpstream) RecordWindows(accountID string, w gateway.Windows) {
+	u.readMu.Lock()
+	u.lastReading[accountID] = time.Now()
+	u.readMu.Unlock()
+	u.w.window(accountID, w)
+}
 
 // RecordWindowsAndModels stores a reading from the usage endpoint, which —
 // unlike the headers — reports each model's own weekly allowance too. It is
@@ -371,12 +417,99 @@ func (u *dbUpstream) knownEnded(acct panel.Account) bool {
 // reason goes where the panel reads it and the failure is logged once, then the
 // poller stops asking the token service about it.
 func (u *dbUpstream) markEnded(acct panel.Account, err error) {
+	u.markEndedWith(acct, err, expiredNote)
+}
+
+// markEndedWith is markEnded with the note the panel is given.
+func (u *dbUpstream) markEndedWith(acct panel.Account, err error, note string) {
 	u.mu.Lock()
 	u.endedLogins[acct.ID] = string(acct.Credential)
 	u.mu.Unlock()
 	u.forget(acct.ID)
-	u.w.collision(acct.ID, expiredNote)
+	u.w.collision(acct.ID, note)
 	u.noteLoginFailure(acct.Name, err)
+}
+
+// newest is the account as the gateway last read it (false when it is gone).
+// Every read lands in u.data before anyone sees it, so this is never older than
+// a copy a caller holds.
+func (u *dbUpstream) newest(acct panel.Account) (panel.Account, bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	cur, ok := u.data.Account(acct.ID)
+	if !ok {
+		return panel.Account{}, false
+	}
+	return *cur, true
+}
+
+// yearlyRecheckEvery is how often a one-year token Anthropic refused is probed
+// again while nothing else shows it working: a passing refusal must not stop
+// the account being watched for good.
+const yearlyRecheckEvery = time.Hour
+
+// markYearlyRefused is markEndedWith for a one-year token a probe found
+// refused, noting when, so a later good reading or the hourly re-check can lift
+// the mark (yearlyWatchAgain).
+func (u *dbUpstream) markYearlyRefused(acct panel.Account, err error) {
+	u.markEndedWith(acct, err, yearlyRefusedNote)
+	u.readMu.Lock()
+	u.yearlyRefusedAt[acct.ID] = time.Now()
+	u.readMu.Unlock()
+}
+
+// clearEnded lifts an account's ended mark: it is watched again.
+func (u *dbUpstream) clearEnded(accountID string) {
+	u.mu.Lock()
+	delete(u.endedLogins, accountID)
+	u.mu.Unlock()
+	u.readMu.Lock()
+	delete(u.yearlyRefusedAt, accountID)
+	u.readMu.Unlock()
+}
+
+// yearlyWatchAgain reports whether a one-year account marked ended after a
+// refused probe is to be probed this round. A member's request got a real
+// reply since the refusal (the proxy records windows only then): the token
+// works, so the mark is lifted at once. Otherwise it is probed again once an
+// hour has passed. A one-year account ended any other way (its year ran out)
+// stays ended, as before.
+func (u *dbUpstream) yearlyWatchAgain(accountID string, now time.Time) bool {
+	u.readMu.Lock()
+	refusedAt, ok := u.yearlyRefusedAt[accountID]
+	worked := ok && u.lastReading[accountID].After(refusedAt)
+	u.readMu.Unlock()
+	switch {
+	case !ok:
+		return false
+	case worked:
+		u.clearEnded(accountID)
+		return true
+	default:
+		return now.Sub(refusedAt) >= yearlyRecheckEvery
+	}
+}
+
+// isYearly reports whether an account holds a one-year token.
+func (u *dbUpstream) isYearly(acct panel.Account) bool {
+	raw, err := u.secret.Open(acct.Credential)
+	return err == nil && panel.LoginKind(raw) == panel.LoginKindYearly
+}
+
+// readingDue reports whether a one-year account needs a probe: its stored token
+// was never probed, or no reading has come in for a whole poll interval.
+func (u *dbUpstream) readingDue(acct panel.Account, now time.Time) bool {
+	u.readMu.Lock()
+	defer u.readMu.Unlock()
+	return u.probed[acct.ID] != string(acct.Credential) || now.Sub(u.lastReading[acct.ID]) >= usagePollEvery
+}
+
+// noteProbed records a probe's reading of a one-year account.
+func (u *dbUpstream) noteProbed(acct panel.Account, at time.Time) {
+	u.readMu.Lock()
+	defer u.readMu.Unlock()
+	u.probed[acct.ID] = string(acct.Credential)
+	u.lastReading[acct.ID] = at
 }
 
 // forget drops an account's cached token manager, so the next request rebuilds
@@ -384,17 +517,41 @@ func (u *dbUpstream) markEnded(acct panel.Account, err error) {
 func (u *dbUpstream) forget(accountID string) {
 	u.mu.Lock()
 	delete(u.managers, accountID)
+	delete(u.managerSeen, accountID)
+	delete(u.managerYearly, accountID)
 	u.mu.Unlock()
 }
 
 // managerFor returns the one refreshing token-manager for an account, building
 // it from the sealed credential the panel stored. All members of an account
 // share the same manager, so the token is refreshed once, centrally.
+//
+// A cached manager is kept while the stored credential is unchanged, and also
+// when it changes from one four-week login to another (the manager adopts a
+// newer one itself, exactly as before one-year tokens existed). Only a change
+// to or from a one-year token builds a new manager: the manager never adopts a
+// stored credential with no refresh token, so a one-year token put on an
+// account the gateway is serving would otherwise wait for a restart.
+//
+// It always works from the account as last read (u.data), never from the
+// caller's copy: a poll round holds a copy from its start, and building from it
+// would bring back a credential replaced since.
 func (u *dbUpstream) managerFor(acct panel.Account) (*gateway.Manager, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if cur, ok := u.data.Account(acct.ID); ok {
+		acct = *cur
+	}
+	sealed := string(acct.Credential)
 	if m, ok := u.managers[acct.ID]; ok {
-		return m, nil
+		if u.managerSeen[acct.ID] == sealed {
+			return m, nil
+		}
+		u.managerSeen[acct.ID] = sealed
+		raw, err := u.secret.Open(acct.Credential)
+		if err != nil || (panel.LoginKind(raw) != panel.LoginKindYearly && !u.managerYearly[acct.ID]) {
+			return m, nil
+		}
 	}
 	raw, err := u.secret.Open(acct.Credential)
 	if err != nil {
@@ -429,6 +586,8 @@ func (u *dbUpstream) managerFor(acct panel.Account) (*gateway.Manager, error) {
 		return gateway.Credential{AccessToken: access, RefreshToken: refreshTok, ExpiresAt: expires}, true
 	})
 	u.managers[acct.ID] = m
+	u.managerSeen[acct.ID] = sealed
+	u.managerYearly[acct.ID] = panel.LoginKind(raw) == panel.LoginKindYearly
 	return m, nil
 }
 

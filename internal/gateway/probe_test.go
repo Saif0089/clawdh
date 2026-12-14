@@ -76,15 +76,52 @@ func TestProbeAtTheWeeklyLimitStillReadsTheWeek(t *testing.T) {
 	}
 }
 
+// A refusal is Anthropic's own: a JSON error of the type that goes with its status.
 func TestProbeRefusedTokenIsErrTokenRefused(t *testing.T) {
-	for _, code := range []int{401, 403} {
+	for code, body := range map[int]string{
+		401: `{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}`,
+		403: `{"type":"error","error":{"type":"permission_error","message":"not allowed"}}`,
+	} {
 		func() {
-			defer probeServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })()
+			defer probeServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("content-type", "application/json")
+				w.WriteHeader(code)
+				w.Write([]byte(body))
+			})()
 			_, err := Probe(context.Background(), nil, probeTestToken)
 			if !errors.Is(err, ErrTokenRefused) {
 				t.Errorf("HTTP %d: err = %v; want ErrTokenRefused", code, err)
 			}
 		}()
+	}
+}
+
+// A 401 or 403 that is not Anthropic's own refusal (an edge or Cloudflare page,
+// an empty reply, another error type, a type that does not go with the status)
+// is a passing failure, never a revoked token.
+func TestProbeEdgeReplyIsNotARefusal(t *testing.T) {
+	for _, c := range []struct {
+		name, ctype, body string
+		code              int
+	}{
+		{"cloudflare html 403", "text/html", `<html><body><h1>403 Forbidden</h1>cloudflare</body></html>`, 403},
+		{"empty 401", "", ``, 401},
+		{"rate_limit_error 403", "application/json", `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`, 403},
+		{"permission_error on 401", "application/json", `{"type":"error","error":{"type":"permission_error"}}`, 401},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer probeServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if c.ctype != "" {
+					w.Header().Set("content-type", c.ctype)
+				}
+				w.WriteHeader(c.code)
+				w.Write([]byte(c.body))
+			})()
+			_, err := Probe(context.Background(), nil, probeTestToken)
+			if err == nil || errors.Is(err, ErrTokenRefused) {
+				t.Errorf("err = %v; want an error that is not ErrTokenRefused", err)
+			}
+		})
 	}
 }
 

@@ -21,3 +21,9 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 16:41	ruling	U2	plan	opus	xhigh	6	287937	2	ok	212	148535	15483419	284381	103	8.3433	T4a T4b T4c T5b T5c
 16:46	fix	U2	fix-U2	sonnet	high	2	91331	5	ok	78	26204	2386641	84277	39	0.8380	7 fix cards
 16:49	merge	U2	integrate-U2	haiku	medium	1	47978	2	ok	28	7856	504213	42500	14	0.0175	GREEN da80662
+16:55	build	U3	B-U3	opus	high	1	116052	7	ok	84	37171	3232074	109618	42	2.2671	T7-T9 pass, real token PASS
+17:06	review	U3	review-U3	opus	xhigh	1	125762	11	fix	92	42734	3469142	119408	46	2.5041	F1 stale round undoes switch
+17:16	review	U3	review2-U3	opus	xhigh	1	129260	10	fix	86	47300	3127521	122529	43	2.5521	F1 concurrent refused msgs, F2 ended forever
+17:22	check	U3	recheck-U3	haiku	high	1	113388	6	ok	66	44646	2089850	107410	33	0.1129	C1-C6 TRUE
+17:25	ruling	U3	plan	opus	xhigh	7	310995	3	ok	228	162973	17542339	307711	110	9.2305	T7a T8a T8b T8c T6b
+17:55	fix	U3	fix-U3	opus	high	2	107649	29	ok	106	33055	3777131	100131	52	2.2180	5 fix cards
