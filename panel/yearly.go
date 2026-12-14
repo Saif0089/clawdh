@@ -1,8 +1,15 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
 	"time"
+	"unicode"
+
+	"clawdh/internal/gateway"
 )
 
 // A one-year sign-in is the token `claude setup-token` makes: inference only,
@@ -88,4 +95,165 @@ func (s *Server) loginKind(a Account) string {
 		return ""
 	}
 	return LoginKind(raw)
+}
+
+// probeToken checks a token with Anthropic: one 1-token request, which says
+// which organization the token belongs to. Tests replace it.
+var probeToken = func(ctx context.Context, token string) (gateway.ProbeResult, error) {
+	return gateway.Probe(ctx, nil, token)
+}
+
+// probeWithin is probeToken under its own 15 second limit.
+func probeWithin(r *http.Request, token string) (gateway.ProbeResult, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	return probeToken(ctx, token)
+}
+
+// looksLikeYearlyToken is the shape `claude setup-token` prints: the sk-ant-oat01-
+// prefix, long enough to be real, no whitespace inside.
+func looksLikeYearlyToken(t string) bool {
+	if !strings.HasPrefix(t, "sk-ant-oat01-") || len(t) < 40 {
+		return false
+	}
+	return strings.IndexFunc(t, unicode.IsSpace) < 0
+}
+
+// fourWeekAccessToken is the short access token of a four-week credential and
+// whether it is still good for more than a minute at now.
+func fourWeekAccessToken(raw []byte, now time.Time) (string, bool) {
+	var b struct {
+		O struct {
+			AccessToken string `json:"accessToken"`
+			ExpiresAt   int64  `json:"expiresAt"`
+		} `json:"claudeAiOauth"`
+	}
+	if json.Unmarshal(raw, &b) != nil || b.O.AccessToken == "" {
+		return "", false
+	}
+	return b.O.AccessToken, time.UnixMilli(b.O.ExpiresAt).After(now.Add(time.Minute))
+}
+
+// handleAttachYearly is a machine putting a one-year token on an account the
+// panel already has. The token must prove, with a reply from Anthropic, that it
+// belongs to the same Claude account as the login the panel holds; a token made
+// in the wrong browser profile is refused and nothing is changed. Shares, who
+// added the account, its address and plan are left as they are, so the account
+// keeps its history and everyone's access.
+func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev Device) {
+	var in struct {
+		Name           string `json:"name"`
+		Email          string `json:"email"`
+		Token          string `json:"token"`
+		OrganizationID string `json:"organizationId"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		fail(w, 400, "That request could not be read.")
+		return
+	}
+	token := strings.TrimSpace(in.Token)
+	if !looksLikeYearlyToken(token) {
+		fail(w, 400, "That is not a one-year token.")
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = strings.TrimSpace(in.Email)
+	}
+	d, err := s.store.Load()
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	found := d.accountByLogin(in.Email, name)
+	if found == nil {
+		fail(w, 404, "There is no account "+name+" on the panel to put it on. Add it to the panel first.")
+		return
+	}
+	acct := *found
+	label := acct.Name
+
+	res, err := probeWithin(r, token)
+	if errors.Is(err, gateway.ErrTokenRefused) {
+		fail(w, 400, "Anthropic did not accept that token. Make it again from the account card.")
+		return
+	}
+	if err != nil {
+		fail(w, 502, "That token could not be checked with Anthropic: "+err.Error())
+		return
+	}
+	if res.OrganizationID == "" {
+		fail(w, 502, "Anthropic's reply did not say which account that token belongs to, so it was not used.")
+		return
+	}
+
+	// Which Claude account the panel's account is: its stored one-year mark, else
+	// the live four-week login (asked of Anthropic), else the enrolling machine's
+	// own copy of the account. The first two win over the machine's say-so.
+	now := s.now()
+	want := ""
+	if s.secret != nil && acct.HasLogin() {
+		if raw, err := s.secret.Open(acct.Credential); err == nil {
+			want = yearlyOrganization(raw)
+			if want == "" && LoginKind(raw) == "" {
+				if access, live := fourWeekAccessToken(raw, now); live {
+					if pr, err := probeWithin(r, access); err == nil {
+						want = pr.OrganizationID
+					}
+				}
+			}
+		}
+	}
+	if want == "" {
+		want = strings.TrimSpace(in.OrganizationID)
+	}
+	if want == "" {
+		fail(w, 400, "This machine cannot tell which Claude account "+label+" belongs to, so the token cannot be checked. Choose Reconnect on its card once, then try again.")
+		return
+	}
+
+	sealed, err := s.secret.Seal(YearlyCredential(token, res.OrganizationID, now))
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	mismatch := want != res.OrganizationID
+	var gone bool
+	err = s.store.Mutate(func(d *Data) error {
+		who := d.personName(dev.PersonID)
+		a, ok := d.Account(acct.ID)
+		if !ok {
+			gone = true
+			return nil
+		}
+		if mismatch {
+			d.Log(now, who, "refused a one-year sign-in for "+a.Name+" from "+dev.Name+": it belongs to a different Claude account")
+			return nil
+		}
+		a.Credential = sealed
+		d.Log(now, who, "put a one-year sign-in on "+a.Name+" from "+dev.Name)
+		return nil
+	})
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	if gone {
+		fail(w, 404, "There is no account "+name+" on the panel to put it on. Add it to the panel first.")
+		return
+	}
+	if mismatch {
+		who := strings.TrimSpace(acct.Email)
+		if who == "" {
+			who = label
+		}
+		fail(w, 409, "That token belongs to a different Claude account than "+label+". In the browser, sign in to "+who+" and make the token again.")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"accountId":   acct.ID,
+		"name":        label,
+		"loginEndsAt": now.Add(yearlyLifetime).UTC(),
+		"loginKind":   LoginKindYearly,
+	})
 }

@@ -1,9 +1,15 @@
 package panel
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"clawdh/internal/gateway"
 )
 
 func TestYearlyCredentialShape(t *testing.T) {
@@ -54,5 +60,256 @@ func TestYearlyLoginKindOfAStoredAccount(t *testing.T) {
 	}
 	if got := h.ps.loginKind(Account{Credential: []byte("garbage")}); got != "" {
 		t.Errorf("loginKind of an unreadable login = %q, want empty", got)
+	}
+}
+
+const (
+	yearlyTok  = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789"
+	yearlyTok2 = "sk-ant-oat01-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+)
+
+// probeFake replaces probeToken for one test: each token answers with the
+// organization it is given, a call is counted per token, and a token with no
+// entry is refused.
+type probeFake struct {
+	orgs  map[string]string
+	calls map[string]int
+	err   map[string]error
+}
+
+func fakeProbe(t *testing.T, orgs map[string]string) *probeFake {
+	t.Helper()
+	f := &probeFake{orgs: orgs, calls: map[string]int{}, err: map[string]error{}}
+	old := probeToken
+	probeToken = func(ctx context.Context, token string) (gateway.ProbeResult, error) {
+		f.calls[token]++
+		if e := f.err[token]; e != nil {
+			return gateway.ProbeResult{}, e
+		}
+		org, ok := f.orgs[token]
+		if !ok {
+			return gateway.ProbeResult{Status: 401}, fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused)
+		}
+		return gateway.ProbeResult{Status: 200, OrganizationID: org}, nil
+	}
+	t.Cleanup(func() { probeToken = old })
+	return f
+}
+
+// fourWeekAt is a four-week login (base64, as a machine hands it up) with the
+// given access token, short token end and sign-in end.
+func fourWeekAt(access string, expires, ends time.Time) string {
+	return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf(
+		`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"r","expiresAt":%d,"refreshTokenExpiresAt":%d}}`,
+		access, expires.UnixMilli(), ends.UnixMilli())))
+}
+
+// storedCredential is what the panel holds for the account, opened.
+func (h *harness) storedCredential(accountID string) []byte {
+	h.t.Helper()
+	d, err := h.store.Load()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	a, ok := d.Account(accountID)
+	if !ok {
+		h.t.Fatalf("no account %s", accountID)
+	}
+	raw, err := h.ps.secret.Open(a.Credential)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return raw
+}
+
+func (h *harness) activity() string {
+	h.t.Helper()
+	d, err := h.store.Load()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, e := range d.Activity {
+		b.WriteString(e.What + "\n")
+	}
+	return b.String()
+}
+
+// addFourWeek hands up a four-week account whose short token is live for 8 hours.
+func (h *harness) addFourWeek(tok, name, email, access string) string {
+	h.t.Helper()
+	code, body := h.do("POST", "/api/v1/accounts", map[string]string{"name": name, "email": email,
+		"credential": fourWeekAt(access, h.clock.Add(8*time.Hour), h.clock.Add(10*24*time.Hour))}, tok)
+	if code != 201 {
+		h.t.Fatalf("adding %s = %d %v", name, code, body)
+	}
+	return body["accountId"].(string)
+}
+
+func (h *harness) attach(tok, name, email, token, org string) (int, map[string]any) {
+	return h.do("POST", "/api/v1/accounts/yearly", map[string]string{"name": name, "email": email, "token": token, "organizationId": org}, tok)
+}
+
+func TestYearlyTokenGoesOnTheMatchingAccount(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	before, _ := h.store.Load()
+	sharesBefore := len(before.Shares)
+
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9")
+	if code != 200 || body["loginKind"] != "yearly" || body["accountId"] != id {
+		t.Fatalf("attach = %d %v, want 200 yearly on the same account", code, body)
+	}
+	if end, _ := body["loginEndsAt"].(string); !strings.HasPrefix(end, h.clock.Add(365*24*time.Hour).UTC().Format("2006-01-02T15:04")) {
+		t.Errorf("loginEndsAt = %q, want a year out", end)
+	}
+	raw := h.storedCredential(id)
+	if LoginKind(raw) != "yearly" || yearlyOrganization(raw) != "org-1" {
+		t.Errorf("stored credential kind/org = %q/%q, want yearly/org-1", LoginKind(raw), yearlyOrganization(raw))
+	}
+	after, _ := h.store.Load()
+	if len(after.Shares) != sharesBefore || len(after.Accounts) != 1 || after.Accounts[0].Email != "team@example.com" {
+		t.Errorf("shares %d->%d accounts %d: attaching must leave shares and the account's details alone", sharesBefore, len(after.Shares), len(after.Accounts))
+	}
+	if !strings.Contains(h.activity(), "put a one-year sign-in on Team from alice-laptop") {
+		t.Errorf("activity missing the line:\n%s", h.activity())
+	}
+	if f.calls[yearlyTok] != 1 {
+		t.Errorf("token probed %d times, want once", f.calls[yearlyTok])
+	}
+}
+
+func TestYearlyTokenForAnotherAccountIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-2"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	stored := string(h.storedCredential(id))
+
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
+	if code != 409 {
+		t.Fatalf("attach = %d %v, want 409", code, body)
+	}
+	msg, _ := body["error"].(string)
+	if !strings.Contains(msg, "belongs to a different Claude account than Team") || !strings.Contains(msg, "sign in to team@example.com") {
+		t.Errorf("message = %q", msg)
+	}
+	if string(h.storedCredential(id)) != stored {
+		t.Error("a refused token must leave the stored credential unchanged")
+	}
+	if !strings.Contains(h.activity(), "refused a one-year sign-in for Team from alice-laptop: it belongs to a different Claude account") {
+		t.Errorf("refusal not logged:\n%s", h.activity())
+	}
+	if strings.Contains(msg, yearlyTok) || strings.Contains(h.activity(), yearlyTok) {
+		t.Error("the token leaked into a message or the log")
+	}
+}
+
+func TestYearlyTokenCheckedAgainstTheLiveFourWeekLogin(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+
+	// The machine's own copy says org-9; the stored live login says org-1 and wins.
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9"); code != 200 {
+		t.Fatalf("attach = %d %v, want 200", code, body)
+	}
+	if f.calls["at-live"] != 1 {
+		t.Errorf("the live four-week login probed %d times, want once", f.calls["at-live"])
+	}
+}
+
+func TestYearlyTokenFirstSignInUsesTheMachinesOrganizationWhenTheFourWeekLoginIsDead(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-dead": "org-1", yearlyTok: "org-1"})
+	code, body := h.do("POST", "/api/v1/accounts", map[string]string{"name": "Team", "email": "team@example.com",
+		"credential": fourWeekAt("at-dead", h.clock.Add(-time.Hour), h.clock.Add(10*24*time.Hour))}, tok)
+	if code != 201 {
+		t.Fatalf("adding = %d %v", code, body)
+	}
+	id := body["accountId"].(string)
+
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9"); code != 409 {
+		t.Errorf("a machine copy of org-9 against token org-1 = %d %v, want 409", code, body)
+	}
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok, "")
+	msg, _ := body["error"].(string)
+	if code != 400 || !strings.Contains(msg, "Choose Reconnect on its card once") {
+		t.Errorf("no organization anywhere = %d %q, want 400 with the Reconnect advice", code, msg)
+	}
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1"); code != 200 {
+		t.Fatalf("matching machine copy = %d %v, want 200", code, body)
+	}
+	if f.calls["at-dead"] != 0 {
+		t.Errorf("a dead four-week access token was probed %d times, want 0", f.calls["at-dead"])
+	}
+	if LoginKind(h.storedCredential(id)) != "yearly" {
+		t.Error("account not switched to the one-year kind")
+	}
+}
+
+func TestYearlyTokenRefusedByAnthropic(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1"})
+	h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
+	if code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "Anthropic did not accept that token") {
+		t.Errorf("refused token = %d %v, want 400", code, body)
+	}
+	f.err[yearlyTok2] = errors.New("the probe got HTTP 500")
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok2, "org-1")
+	if code != 502 || !strings.Contains(fmt.Sprint(body["error"]), "could not be checked with Anthropic") {
+		t.Errorf("probe failure = %d %v, want 502", code, body)
+	}
+	// An org-less reply is not enough to prove anything.
+	f.orgs[yearlyTok2], f.err[yearlyTok2] = "", nil
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok2, "org-1")
+	if code != 502 || !strings.Contains(fmt.Sprint(body["error"]), "did not say which account") {
+		t.Errorf("no org in reply = %d %v, want 502", code, body)
+	}
+}
+
+func TestYearlyTokenShapeIsChecked(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{})
+	h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	for _, bad := range []string{"", "sk-ant-oat01-short", "not-a-token-not-a-token-not-a-token-not-a-token", yearlyTok + " x", "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz\n0123456789"} {
+		code, body := h.attach(tok, "Team", "team@example.com", bad, "org-1")
+		if code != 400 || body["error"] != "That is not a one-year token." {
+			t.Errorf("token %q = %d %v, want 400 not a one-year token", bad, code, body)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("a malformed token reached Anthropic: %v", f.calls)
+	}
+	if code, _ := h.attach("", "Team", "team@example.com", yearlyTok, "org-1"); code != 401 {
+		t.Errorf("no enrolment = %d, want 401", code)
+	}
+}
+
+func TestYearlyTokenForAnUnknownAccount(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{yearlyTok: "org-1"})
+	code, body := h.attach(tok, "Nobody", "", yearlyTok, "org-1")
+	if code != 404 || !strings.Contains(fmt.Sprint(body["error"]), "There is no account Nobody on the panel") {
+		t.Errorf("unknown account = %d %v, want 404", code, body)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("an unknown account reached Anthropic: %v", f.calls)
 	}
 }
