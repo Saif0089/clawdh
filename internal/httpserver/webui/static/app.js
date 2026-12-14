@@ -351,7 +351,12 @@ document.addEventListener("keydown", (e) => {
 function endMoment(when) {
   const d = new Date(when);
   if (isNaN(d) || d.getFullYear() < 2000) return "";
-  return d.toLocaleString("en-US", { timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true })
+  // The year is named only when the date is not in this (Pakistan) year: a
+  // one-year end without it ("Tue, Dec 14") reads as today.
+  const yearIn = (x) => x.toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" });
+  const opts = { timeZone: "Asia/Karachi", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true };
+  if (yearIn(d) !== yearIn(new Date())) opts.year = "numeric";
+  return d.toLocaleString("en-US", opts)
     .replace(/\s(AM|PM)$/, (m) => m.toLowerCase()) + " PKT";
 }
 
@@ -1145,32 +1150,42 @@ let yearlySource = null;
 let yearlyAccount = null;   // the account being given the sign-in
 let yearlyCodeSent = false; // the code has gone: the hand-over cannot be undone
 let yearlyDone = false;     // the attempt reached an end
+let yearlySending = false;  // a code is on its way to clawdh
+// Accounts whose code was already sent: reopening the dialog for one of them
+// must not offer the link, the code box or Cancel again.
+const yearlyCodeSentFor = new Set();
+
+const YEARLY_ADDING = "Checking the token with Anthropic… The token is already being added to the panel; closing this window does not undo that.";
 
 async function openYearlyDialog(account, login) {
   const st = await enrolledPanel();
   if (!st) return;
   const who = (login && login.email) || account.name;
   yearlyAccount = account;
-  yearlyCodeSent = false;
+  yearlyCodeSent = yearlyCodeSentFor.has(account.id);
   yearlyDone = false;
+  yearlySending = false;
   document.getElementById("yearly-title").textContent = `Give ${account.name} a one-year sign-in`;
   document.getElementById("yearly-note").textContent =
     `1. Open the link in the browser profile that is signed in to ${who}, and approve.\n2. Claude then shows a code: paste it below.\n\n`
     + "clawdh keeps the token it makes itself (you never see it) and puts it on the panel in place of this account's four-week sign-in. "
     + "The account, the people using it and its history stay as they are, and nothing changes in how anyone runs it, in a terminal or an editor.";
-  yearlyStatus.textContent = "Starting…";
+  yearlyStatus.textContent = yearlyCodeSent ? YEARLY_ADDING : "Starting…";
   yearlyErr.textContent = "";
   yearlyLinkBox.hidden = true;
   yearlyForm.hidden = true;
   yearlyCode.value = "";
   document.getElementById("yearly-go").disabled = false;
-  yearlyCancelBtn.textContent = "Cancel";
+  yearlyCancelBtn.textContent = yearlyCodeSent ? "Close" : "Cancel";
   if (!yearlyDialog.open) yearlyDialog.showModal();
   startYearly(account);
 }
 
 function startYearly(account) {
-  api(`/api/accounts/${account.id}/yearly`, { method: "POST" })
+  // After the code was sent the attempt is already running: only listen to it,
+  // never start another.
+  const begin = yearlyCodeSent ? Promise.resolve() : api(`/api/accounts/${account.id}/yearly`, { method: "POST" });
+  begin
     .then(() => {
       if (yearlyAccount !== account) return;
       const es = new EventSource(`/api/accounts/${account.id}/yearly/events`);
@@ -1213,6 +1228,7 @@ function handleYearlyEvent(ev) {
 
 function finishYearly(status, err) {
   yearlyDone = true;
+  if (yearlyAccount) yearlyCodeSentFor.delete(yearlyAccount.id);
   yearlyStatus.textContent = status;
   yearlyErr.textContent = err;
   yearlyLinkBox.hidden = true;
@@ -1223,8 +1239,10 @@ function finishYearly(status, err) {
 
 async function submitYearlyCode() {
   const code = yearlyCode.value.trim();
-  if (!code || !yearlyAccount) return;
+  if (!code || !yearlyAccount || yearlySending) return;
   yearlyErr.textContent = "";
+  yearlySending = true;
+  document.getElementById("yearly-go").disabled = true;
   try {
     await api(`/api/accounts/${yearlyAccount.id}/yearly/code`, {
       method: "POST",
@@ -1233,15 +1251,19 @@ async function submitYearlyCode() {
     });
   } catch (err) {
     yearlyErr.textContent = "Could not use that code: " + err.message;
+    yearlySending = false;
+    document.getElementById("yearly-go").disabled = false;
     return;
   }
+  yearlySending = false;
   // From here the token is made and handed to the panel whatever this window
   // does, so cancelling would only look like it undid something.
   yearlyCodeSent = true;
+  if (yearlyAccount) yearlyCodeSentFor.add(yearlyAccount.id);
   yearlyCode.value = "";
   yearlyForm.hidden = true;
   yearlyLinkBox.hidden = true;
-  yearlyStatus.textContent = "Checking the token with Anthropic… The token is already being added to the panel; closing this window does not undo that.";
+  yearlyStatus.textContent = YEARLY_ADDING;
   yearlyCancelBtn.textContent = "Close";
 }
 

@@ -621,18 +621,21 @@ const FAKE_YEARLY_TOKEN = "sk-ant-oat01-FAKE" + "a1B2c3D4e5".repeat(9) + "-_x";
 // startFakePanel stands in for the panel a machine is enrolled with: it records
 // every JSON body it is sent and answers the two calls a one-year sign-in
 // makes. `checkin` is what the check-in answers.
-function startFakePanel(checkin = {}) {
+function startFakePanel(checkin = {}, holdAttach = null) {
   const seen = [];
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
-      req.on("end", () => {
+      req.on("end", async () => {
         let body = null;
         try { body = JSON.parse(raw); } catch (_) {}
         seen.push({ method: req.method, url: req.url, body });
         res.setHeader("Content-Type", "application/json");
         if (req.method === "POST" && req.url === "/api/v1/accounts/yearly") {
+          // holdAttach: a promise that keeps the panel's answer back, so the
+          // hand-over stays "in flight" while a test acts.
+          if (holdAttach) await holdAttach;
           res.end(JSON.stringify({
             accountId: "a1",
             name: body && body.name,
@@ -769,6 +772,111 @@ test("a one-year account can take a four-week sign-in back", async ({ page }) =>
     await expect(page.locator("#share-note")).toContainText("one-year sign-in");
     await expect(page.locator("#share-go")).toBeEnabled();
   } finally {
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});
+
+// A one-year end is a year away, so it must name the year: "Dec 14" alone reads
+// as today. A date in this year (a four-week end) keeps the short form.
+test("one-year sign-in end dates name the year when it is not this year", async ({ page }) => {
+  await page.goto(pageURL);
+  const out = await page.evaluate(() => ({
+    soon: endMoment(new Date(Date.now() + 3600_000).toISOString()),
+    far: endMoment(new Date(Date.now() + 400 * 86400_000).toISOString()),
+    farYear: new Date(Date.now() + 400 * 86400_000).toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" }),
+    thisYear: new Date().toLocaleString("en-US", { timeZone: "Asia/Karachi", year: "numeric" }),
+  }));
+  expect(out.far).toContain(out.farYear);
+  expect(out.far).toMatch(/PKT$/);
+  // Same-year dates are unchanged (only differ near New Year, where soon may roll over).
+  if (out.soon.includes(out.thisYear)) {
+    // rolled into next year within the hour: it must then name that year instead
+    expect(out.soon).toMatch(/\d{4}/);
+  } else {
+    expect(out.soon).not.toMatch(/\d{4}/);
+  }
+});
+
+test("one-year sign-in dialog reopened after the code was sent shows only the already-being-added state", async ({ page }) => {
+  let release;
+  const hold = new Promise((r) => { release = r; });
+  const fake = await startFakePanel({}, hold);
+  const unenrol = enrol(fake.url);
+  const account = await createAccount("Yearly Reopen");
+  writeClaudeJSON(account.configDir, "reopen@example.com", "org-4");
+  const cancels = [];
+  page.on("request", (r) => { if (r.url().includes("/yearly/cancel")) cancels.push(r.url()); });
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Reopen" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+    await page.fill("#yearly-code", "abc#state");
+    await page.click("#yearly-go");
+    await expect(page.locator("#yearly-status")).toContainText("already being added");
+    await page.click("#yearly-cancel");
+    await expect(page.locator("#yearly-dialog")).toBeHidden();
+
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("already being added");
+    await expect(page.locator("#yearly-link-box")).toBeHidden();
+    await expect(page.locator("#yearly-form")).toBeHidden();
+    await expect(page.locator("#yearly-cancel")).toHaveText("Close");
+    // Give a wrongly shown link time to arrive from the replayed events.
+    await page.waitForTimeout(1000);
+    await expect(page.locator("#yearly-link-box")).toBeHidden();
+    await expect(page.locator("#yearly-form")).toBeHidden();
+
+    // The attempt is still running and reports its end into the reopened dialog.
+    release();
+    await expect(page.locator("#yearly-status")).toContainText("now runs on a one-year sign-in");
+    await page.click("#yearly-cancel");
+    await expect(page.locator("#yearly-dialog")).toBeHidden();
+    expect(cancels).toEqual([]);
+    expect(fake.seen.filter((r) => r.url === "/api/v1/accounts/yearly")).toHaveLength(1);
+  } finally {
+    release();
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});
+
+test("one-year sign-in code button is disabled while the code is being sent", async ({ page }) => {
+  const fake = await startFakePanel();
+  const unenrol = enrol(fake.url);
+  const account = await createAccount("Yearly Double");
+  writeClaudeJSON(account.configDir, "double@example.com", "org-5");
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let posts = 0;
+  await page.route("**/yearly/code", async (route) => {
+    posts++;
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Double" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+    await page.fill("#yearly-code", "abc#state");
+    await page.click("#yearly-go");
+    await expect(page.locator("#yearly-go")).toBeDisabled();
+    // Enter in the box must not send it a second time either.
+    await page.press("#yearly-code", "Enter");
+    await page.waitForTimeout(300);
+    expect(posts).toBe(1);
+    release();
+    await expect(page.locator("#yearly-status")).toContainText("now runs on a one-year sign-in");
+    expect(posts).toBe(1);
+  } finally {
+    release();
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
