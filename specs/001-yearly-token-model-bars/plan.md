@@ -474,3 +474,24 @@ Four-week accounts keep today's behaviour except that they too are read from the
   Files: panel/yearly_test.go (probeFake and fakeProbe :82-95; any other fake counter there that a handler goroutine writes, such as the tokenScope fake)
   Change: probeFake gains `mu sync.Mutex`; the replaced probeToken locks it around reading err/orgs and `calls[token]++`; assertions read counts through `func (f *probeFake) count(token string) int` that locks. Same for the other fakes. No assertion changes.
   Test first: none new. Check: `go test -race -count=1 -run Yearly ./panel/` -> ok with no "DATA RACE"; `go test -count=1 ./panel/` -> ok.
+
+## Repair after the full proof
+From logs/proof-read.txt (fullproof at 5ce297d). What the card left open: T13/T14 told the one-year tests to delete their account in `finally` without saying the page must stop first,
+and the console-error guard (ui.spec.js:206-210) throws without saying which resource failed. Note: the server log prints durations, not status codes ("302.46925ms"), so it cannot show the 404.
+
+- [ ] repair-1 Find and remove the 404 behind webkit ui.spec.js:852   [hard: timing]   [Opus · high]   box 45 min
+  Files: test/browser/ui.spec.js (the guard at :206-210; the `finally` blocks of the one-year tests at :704, :727, :745, :774, :844, :881).
+  internal/httpserver/webui/static/app.js only if step 2 shows the 404 is a request the page should not make (then say which and why in the commit).
+  1. Make the guard name the resource, keeping its behaviour: `throw new Error(\`console error: ${msg.text()} (${msg.location().url || "no url"})\`)`. It still throws on every console error.
+     Also record, for the run only (not committed), `page.on("response", r => r.status() >= 400 && console.log("HTTP", r.status(), r.request().method(), r.url()))`.
+  2. Reproduce: `cd test/browser && npx playwright test ui.spec.js --project=webkit -g "one-year" --repeat-each=5`, and if that stays green, the full `npx playwright test ui.spec.js --project=webkit`.
+     Write the failing URL and status into the commit message. Expected (from the server log at fullproof.log:4160-4172, not yet proven): after the "attached" event the page runs
+     refreshPanel/refreshAccounts; the test's `finally` DELETEs the account while GET /api/logins (about 230 ms) is still running, and when it returns the page re-renders and asks
+     GET /api/accounts/<deleted id>/usage, which answers 404 (handlers_usage.go:19). WebKit reports a failed load as a console error; Playwright's chromium console event does not, so only webkit trips.
+  3. Fix by the cause found. If it is the expected one: every one-year test's `finally` first does `await page.goto("about:blank")` (the page stops asking) and only then unenrols, deletes the account
+     and closes the fake panel. If it is a request the page itself should not make, fix the page instead and add an assertion for it. Do not filter, skip or relax the guard for any URL or status.
+  Check: `cd test/browser && npx playwright test ui.spec.js --project=webkit` run twice -> both runs fail only the 4 base tests (ui.spec.js:240, :549, :569, :604);
+  `npx playwright test ui.spec.js --project=chromium` -> all passed; `git diff --stat` shows only the files above.
+
+Stated limit (b), no card: internal/ptyio TestStartCapturesChildOutput failed once in the parallel `go test ./...` of the full proof (1 of 1 full runs; it got "Opening browser to sign in…" without the URL)
+and passed in 3 of 3 isolated runs on the base 84fb304 and on the branch. This run changed 0 lines in internal/ptyio, so it is a timing flake of that test under load, older than this work.
