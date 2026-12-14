@@ -571,3 +571,35 @@ func TestYearlyNormalSignInTokenIsRefused(t *testing.T) {
 		t.Error("a refused token changed the stored login")
 	}
 }
+
+func TestYearlyLiveLoginCheckFailureIsNotOverruledByTheMachine(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+
+	f.err["at-live"] = errors.New("the probe got HTTP 529")
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1")
+	if msg, _ := body["error"].(string); code != 502 || !strings.Contains(msg, "Try again") {
+		t.Errorf("a failed check of the live login = %d %v, want 502 Try again", code, body)
+	}
+	if LoginKind(h.storedCredential(id)) != "" || f.calls["at-live"] != 1 {
+		t.Errorf("kind %q, live login probed %d times: want nothing stored and one probe", LoginKind(h.storedCredential(id)), f.calls["at-live"])
+	}
+
+	delete(f.err, "at-live")
+	f.orgs["at-live"] = ""
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1"); code != 502 {
+		t.Errorf("a reply with no organization = %d %v, want 502", code, body)
+	}
+
+	// Anthropic's own refusal: the login is dead, so the machine's copy decides.
+	f.err["at-live"] = fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused)
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-9"); code != 409 {
+		t.Errorf("a refused login, machine org-9 against token org-1 = %d %v, want 409", code, body)
+	}
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "org-1"); code != 200 {
+		t.Errorf("a refused login, machine org-1 = %d %v, want 200", code, body)
+	}
+}

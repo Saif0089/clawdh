@@ -265,8 +265,18 @@ func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev 
 			want = yearlyOrganization(raw)
 			if want == "" && LoginKind(raw) == "" {
 				if access, live := fourWeekAccessToken(raw, now); live {
-					if pr, err := probeWithin(r, access); err == nil {
+					// A login that looks live is asked about; only Anthropic's own
+					// refusal says it is dead. Any other failure leaves the question
+					// open, and the machine's say-so does not settle it.
+					pr, err := probeWithin(r, access)
+					switch {
+					case err == nil && pr.OrganizationID != "":
 						want = pr.OrganizationID
+					case errors.Is(err, gateway.ErrTokenRefused):
+						// dead: the machine's copy decides, below
+					default:
+						fail(w, 502, "The account's current sign-in could not be checked with Anthropic just now, so the token was not used. Try again in a minute.")
+						return
 					}
 				}
 			}
