@@ -64,23 +64,34 @@ func pollOne(ctx context.Context, u *dbUpstream, client *usage.Client, acct pane
 	if !ok {
 		return false
 	}
-	if !acct.HasLogin() || u.knownEnded(acct) {
+	if !acct.HasLogin() {
 		return false
 	}
 	if u.isYearly(acct) {
+		ended := u.knownEnded(acct)
+		if ended && !u.yearlyWatchAgain(acct.ID, time.Now()) {
+			return false
+		}
 		// A one-year token cannot read the usage page (it lacks the profile
 		// scope): its week comes off the reply to a 1-token probe instead.
-		if err := probeYearly(ctx, u, acct); err != nil {
-			switch {
-			case errors.Is(err, gateway.ErrTokenRefused):
-				u.markEndedWith(acct, err, yearlyRefusedNote)
-			case errors.Is(err, gateway.ErrNoRefreshToken):
-				u.markEndedWith(acct, err, yearlyEndedNote)
-			default:
-				// A passing failure: only logged, so the next round probes again.
-				log.Printf("usage: probing %s: %v", acct.Name, err)
+		err := probeYearly(ctx, u, acct)
+		switch {
+		case err == nil:
+			if ended {
+				u.clearEnded(acct.ID)
 			}
+		case errors.Is(err, gateway.ErrTokenRefused):
+			u.markYearlyRefused(acct, err)
+		case errors.Is(err, gateway.ErrNoRefreshToken):
+			u.markEndedWith(acct, err, yearlyEndedNote)
+		default:
+			// A passing failure: only logged, so the next round probes again
+			// (an ended mark and its time stay as they were).
+			log.Printf("usage: probing %s: %v", acct.Name, err)
 		}
+		return false
+	}
+	if u.knownEnded(acct) {
 		return false
 	}
 	if err := pollAccountUsage(ctx, u, client, acct); err != nil {

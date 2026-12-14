@@ -484,3 +484,74 @@ func TestYearlyRenewOfAFourWeekLoginWithNoManagerIsUnchanged(t *testing.T) {
 		t.Fatalf("err = %v, want today's \"no login is open for account acct1\"", err)
 	}
 }
+
+func TestYearlyRefusedAccountIsWatchedAgainAfterTraffic(t *testing.T) {
+	refused := fmt.Errorf("%w (HTTP 401 authentication_error)", gateway.ErrTokenRefused)
+	u, b, _, _, probes := yearlyUpstream(t, gateway.ProbeResult{Status: 401}, refused)
+	client := usageEndpointThatMustNotBeAsked(t)
+	ctx := context.Background()
+	pollUsageOnce(ctx, u, client)
+	if !u.knownEnded(currentAccount(t, u, b)) || probes.Load() != 1 {
+		t.Fatalf("after a refusal: ended %v, probes %d; want true, 1", u.knownEnded(currentAccount(t, u, b)), probes.Load())
+	}
+	pollUsageOnce(ctx, u, client)
+	if n := probes.Load(); n != 1 {
+		t.Fatalf("the round after a refusal probed (%d probes), want 1", n)
+	}
+	// The refusal was a moment ago; then a member's request got a real reply.
+	u.readMu.Lock()
+	u.yearlyRefusedAt["acct1"] = time.Now().Add(-time.Second)
+	u.readMu.Unlock()
+	u.RecordWindows("acct1", gateway.Windows{SevenD: 0.05})
+	u.probe = func(context.Context, string) (gateway.ProbeResult, error) {
+		probes.Add(1)
+		return gateway.ProbeResult{Status: 200, HasWindows: true, Windows: gateway.Windows{SevenD: 0.05}}, nil
+	}
+	pollUsageOnce(ctx, u, client)
+	if u.knownEnded(currentAccount(t, u, b)) {
+		t.Fatal("a one-year token shown to work by traffic is still marked ended")
+	}
+	if n := probes.Load(); n != 2 {
+		t.Fatalf("probes = %d, want 2: the account is watched again", n)
+	}
+}
+
+func TestYearlyRefusedAccountIsRecheckedHourly(t *testing.T) {
+	refused := fmt.Errorf("%w (HTTP 401 authentication_error)", gateway.ErrTokenRefused)
+	u, b, _, _, probes := yearlyUpstream(t, gateway.ProbeResult{Status: 401}, refused)
+	client := usageEndpointThatMustNotBeAsked(t)
+	ctx := context.Background()
+	pollUsageOnce(ctx, u, client)
+	if !u.knownEnded(currentAccount(t, u, b)) {
+		t.Fatal("a refused one-year token is not marked ended")
+	}
+	u.readMu.Lock()
+	u.yearlyRefusedAt["acct1"] = time.Now().Add(-61 * time.Minute)
+	u.lastReading["acct1"] = time.Now().Add(-62 * time.Minute)
+	u.readMu.Unlock()
+	pollUsageOnce(ctx, u, client)
+	if n := probes.Load(); n != 2 {
+		t.Fatalf("an hour after the refusal, probes = %d, want 2", n)
+	}
+	if !u.knownEnded(currentAccount(t, u, b)) {
+		t.Fatal("refused again, but no longer marked ended")
+	}
+	pollUsageOnce(ctx, u, client)
+	if n := probes.Load(); n != 2 {
+		t.Fatalf("the round after a second refusal probed (%d probes), want still 2", n)
+	}
+}
+
+func TestYearlySupportLeavesAnEndedFourWeekLoginEnded(t *testing.T) {
+	u, b, _, _ := newTestUpstream(t)
+	acct := currentAccount(t, u, b)
+	u.markEnded(acct, errors.New("refresh token expired"))
+	u.RecordWindows("acct1", gateway.Windows{SevenD: 0.05})
+	pollUsageOnce(context.Background(), u, usageEndpointThatMustNotBeAsked(t))
+	if cachedManager(u, "acct1") != nil {
+		t.Fatal("a round built a manager for an ended four-week login")
+	}
+	if !u.knownEnded(acct) {
+		t.Fatal("an ended four-week login is no longer marked ended")
+	}
+}

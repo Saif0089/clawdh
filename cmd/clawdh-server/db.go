@@ -53,6 +53,10 @@ type dbUpstream struct {
 	readMu      sync.Mutex
 	lastReading map[string]time.Time
 	probed      map[string]string
+	// yearlyRefusedAt: account id -> when a probe last found its one-year token
+	// refused, so the poller can tell a later good reading from an older one
+	// and re-check the token hourly (see yearlyWatchAgain).
+	yearlyRefusedAt map[string]time.Time
 }
 
 // panelDB is the part of the panel database the gateway uses besides the panel
@@ -107,18 +111,19 @@ func newDBUpstream(ctx context.Context, dsn, keyB64 string) (*dbUpstream, error)
 // one a start-up waits for. The background writer is not started here.
 func newUpstream(store *panel.Store, db panelDB, secret *panel.Secret) (*dbUpstream, error) {
 	u := &dbUpstream{
-		store:         store,
-		pg:            db,
-		secret:        secret,
-		w:             newWriter(),
-		managers:      map[string]*gateway.Manager{},
-		managerSeen:   map[string]string{},
-		managerYearly: map[string]bool{},
-		limitCache:    map[string]limitCacheEntry{},
-		failLogged:    map[string]time.Time{},
-		endedLogins:   map[string]string{},
-		lastReading:   map[string]time.Time{},
-		probed:        map[string]string{},
+		store:           store,
+		pg:              db,
+		secret:          secret,
+		w:               newWriter(),
+		managers:        map[string]*gateway.Manager{},
+		managerSeen:     map[string]string{},
+		managerYearly:   map[string]bool{},
+		limitCache:      map[string]limitCacheEntry{},
+		failLogged:      map[string]time.Time{},
+		endedLogins:     map[string]string{},
+		lastReading:     map[string]time.Time{},
+		probed:          map[string]string{},
+		yearlyRefusedAt: map[string]time.Time{},
 		probe: func(ctx context.Context, token string) (gateway.ProbeResult, error) {
 			return gateway.Probe(ctx, nil, token)
 		},
@@ -436,6 +441,53 @@ func (u *dbUpstream) newest(acct panel.Account) (panel.Account, bool) {
 		return panel.Account{}, false
 	}
 	return *cur, true
+}
+
+// yearlyRecheckEvery is how often a one-year token Anthropic refused is probed
+// again while nothing else shows it working: a passing refusal must not stop
+// the account being watched for good.
+const yearlyRecheckEvery = time.Hour
+
+// markYearlyRefused is markEndedWith for a one-year token a probe found
+// refused, noting when, so a later good reading or the hourly re-check can lift
+// the mark (yearlyWatchAgain).
+func (u *dbUpstream) markYearlyRefused(acct panel.Account, err error) {
+	u.markEndedWith(acct, err, yearlyRefusedNote)
+	u.readMu.Lock()
+	u.yearlyRefusedAt[acct.ID] = time.Now()
+	u.readMu.Unlock()
+}
+
+// clearEnded lifts an account's ended mark: it is watched again.
+func (u *dbUpstream) clearEnded(accountID string) {
+	u.mu.Lock()
+	delete(u.endedLogins, accountID)
+	u.mu.Unlock()
+	u.readMu.Lock()
+	delete(u.yearlyRefusedAt, accountID)
+	u.readMu.Unlock()
+}
+
+// yearlyWatchAgain reports whether a one-year account marked ended after a
+// refused probe is to be probed this round. A member's request got a real
+// reply since the refusal (the proxy records windows only then): the token
+// works, so the mark is lifted at once. Otherwise it is probed again once an
+// hour has passed. A one-year account ended any other way (its year ran out)
+// stays ended, as before.
+func (u *dbUpstream) yearlyWatchAgain(accountID string, now time.Time) bool {
+	u.readMu.Lock()
+	refusedAt, ok := u.yearlyRefusedAt[accountID]
+	worked := ok && u.lastReading[accountID].After(refusedAt)
+	u.readMu.Unlock()
+	switch {
+	case !ok:
+		return false
+	case worked:
+		u.clearEnded(accountID)
+		return true
+	default:
+		return now.Sub(refusedAt) >= yearlyRecheckEvery
+	}
 }
 
 // isYearly reports whether an account holds a one-year token.
