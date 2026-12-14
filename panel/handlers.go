@@ -288,9 +288,18 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 			// already ended: its own end is a year off, so "newer" means nothing.
 			wasYearly := s.loginKind(*a) == LoginKindYearly
 			if wasYearly {
-				if incoming, ok := loginEndOf(raw); ok && !incoming.After(now) {
-					problem = 409
-					return errors.New("That sign-in has already ended, so it cannot replace " + a.Name + "'s one-year sign-in. Sign in to the account again on this machine first, then add it.")
+				if incoming, ok := loginEndOf(raw); ok {
+					if !incoming.After(now) {
+						problem = 409
+						return errors.New("That sign-in has already ended, so it cannot replace " + a.Name + "'s one-year sign-in. Sign in to the account again on this machine first, then add it.")
+					}
+					// A copy of the four-week sign-in the one-year one replaced is
+					// dead (Anthropic ended it when the token was made), however
+					// much time it shows.
+					if held, ok := s.replacedLoginEnd(*a); ok && !incoming.After(held) {
+						problem = 409
+						return errors.New("That is a copy of the four-week sign-in " + a.Name + " had before its one-year sign-in, and it stopped working when the one-year sign-in replaced it. Sign in to the account again on this machine first, then add it.")
+					}
 				}
 			} else if held, ok := s.loginEnd(*a); ok {
 				if incoming, ok := loginEndOf(raw); ok && !incoming.After(held) {

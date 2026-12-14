@@ -635,3 +635,53 @@ func TestYearlyReattachingTheSameTokenKeepsItsEnd(t *testing.T) {
 		t.Errorf("a different token = %d %v, want %s", code, body["loginEndsAt"], want)
 	}
 }
+
+func TestYearlyRefusesAFourWeekCopyFromBeforeIt(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live") // ends +10 d
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, ""); code != 200 {
+		t.Fatalf("attach = %d %v", code, body)
+	}
+	post := func(days int) (int, map[string]any) {
+		return h.do("POST", "/api/v1/accounts", map[string]string{"name": "Team", "email": "team@example.com",
+			"credential": fourWeekAt("at-new", h.clock.Add(8*time.Hour), h.clock.Add(time.Duration(days)*24*time.Hour))}, tok)
+	}
+	for _, days := range []int{5, 10} {
+		code, body := post(days)
+		if msg, _ := body["error"].(string); code != 409 || !strings.Contains(msg, "before its one-year sign-in") {
+			t.Errorf("a copy ending in %d days = %d %v, want 409 before its one-year sign-in", days, code, body)
+		}
+		if LoginKind(h.storedCredential(id)) != "yearly" {
+			t.Fatalf("a copy ending in %d days replaced the one-year sign-in", days)
+		}
+	}
+	code, body := post(20)
+	if code != 200 || body["refreshed"] != true || LoginKind(h.storedCredential(id)) != "" {
+		t.Errorf("a new sign-in ending in 20 days = %d %v kind %q, want 200 refreshed, four-week", code, body, LoginKind(h.storedCredential(id)))
+	}
+}
+
+func TestYearlyReattachKeepsTheReplacedLoginEnd(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1", yearlyTok2: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live") // ends +10 d
+	for _, token := range []string{yearlyTok, yearlyTok2} {
+		if code, body := h.attach(tok, "Team", "team@example.com", token, ""); code != 200 {
+			t.Fatalf("attach = %d %v", code, body)
+		}
+	}
+	got, ok := replacedLoginEnd(h.storedCredential(id))
+	if want := h.clock.Add(10 * 24 * time.Hour); !ok || !got.Equal(want) {
+		t.Errorf("replacedLoginEnd = %v %v, want %v", got, ok, want)
+	}
+	code, body := h.do("POST", "/api/v1/accounts", map[string]string{"name": "Team", "email": "team@example.com",
+		"credential": fourWeekAt("at-new", h.clock.Add(8*time.Hour), h.clock.Add(5*24*time.Hour))}, tok)
+	if code != 409 {
+		t.Errorf("an old copy after a second attach = %d %v, want 409", code, body)
+	}
+}

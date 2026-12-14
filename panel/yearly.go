@@ -126,6 +126,19 @@ func yearlyOrganization(raw []byte) string {
 	return ""
 }
 
+// replacedLoginEnd is when the four-week sign-in the account's one-year sign-in
+// replaced was to end, as that sign-in's own mark remembers it.
+func (s *Server) replacedLoginEnd(a Account) (time.Time, bool) {
+	if s.secret == nil || !a.HasLogin() {
+		return time.Time{}, false
+	}
+	raw, err := s.secret.Open(a.Credential)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return replacedLoginEnd(raw)
+}
+
 // loginKind is the kind of the account's stored sign-in; "" for four-week and
 // on any failure to read it.
 func (s *Server) loginKind(a Account) string {
