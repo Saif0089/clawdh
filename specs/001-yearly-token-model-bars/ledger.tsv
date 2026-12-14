@@ -20,3 +20,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 16:38	check	U2	recheck-U2	haiku	high	1	99669	4	ok	66	32776	1898160	94062	33	0.0542	F1-F5 TRUE, no cards
 16:41	ruling	U2	plan	opus	xhigh	6	287937	2	ok	212	148535	15483419	284381	103	8.3433	T4a T4b T4c T5b T5c
 16:46	fix	U2	fix-U2	sonnet	high	2	91331	5	ok	78	26204	2386641	84277	39	0.8380	7 fix cards
+16:49	merge	U2	integrate-U2	haiku	medium	1	47978	2	ok	28	7856	504213	42500	14	0.0175	GREEN da80662
