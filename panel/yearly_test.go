@@ -461,3 +461,38 @@ func TestYearlyAttachThroughTheClient(t *testing.T) {
 		t.Errorf("an unknown machine got %v, want ErrNotEnrolled", err)
 	}
 }
+
+// A credential that already carries the one-year mark can reach the panel only
+// through the checked endpoint: the contribute endpoint never looks at the
+// token's organization, so it must not store one.
+func TestYearlyContributeRefusesAMarkedCredential(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	f := fakeProbe(t, map[string]string{"at-live": "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	stored := string(h.storedCredential(id))
+	marked := base64.StdEncoding.EncodeToString(YearlyCredential(yearlyTok, "org-1", h.clock))
+
+	code, body := h.do("POST", "/api/v1/accounts", map[string]string{"name": "Team", "email": "team@example.com", "credential": marked}, tok)
+	msg, _ := body["error"].(string)
+	if code != 400 || !strings.Contains(msg, "A one-year sign-in can only be put on an account with One-year sign-in") {
+		t.Errorf("a marked credential for an existing account = %d %v, want 400", code, body)
+	}
+	if string(h.storedCredential(id)) != stored {
+		t.Error("a refused marked credential changed the stored login")
+	}
+
+	before, _ := h.store.Load()
+	code, body = h.do("POST", "/api/v1/accounts", map[string]string{"name": "Brand new", "email": "new@example.com", "credential": marked}, tok)
+	if code != 400 {
+		t.Errorf("a marked credential for a new name = %d %v, want 400", code, body)
+	}
+	after, _ := h.store.Load()
+	if len(after.Accounts) != len(before.Accounts) || len(after.Activity) != len(before.Activity) {
+		t.Errorf("accounts %d->%d, activity %d->%d: a refusal must create and log nothing", len(before.Accounts), len(after.Accounts), len(before.Activity), len(after.Activity))
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("probeToken was called: %v", f.calls)
+	}
+}

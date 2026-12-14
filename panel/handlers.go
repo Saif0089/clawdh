@@ -225,6 +225,12 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 		fail(w, 400, "That does not look like a stored login.")
 		return
 	}
+	// A one-year sign-in is proven to belong to its account by the checked
+	// endpoint alone; this one never asks Anthropic, so it must not store one.
+	if LoginKind(raw) == LoginKindYearly {
+		fail(w, 400, "A one-year sign-in can only be put on an account with One-year sign-in on the account's card, which checks that it belongs to that account.")
+		return
+	}
 	sealed, err := s.secret.Seal(raw)
 	if err != nil {
 		fail(w, 500, err.Error())
