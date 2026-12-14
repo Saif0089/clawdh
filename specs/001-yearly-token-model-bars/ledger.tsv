@@ -46,3 +46,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 20:21	review	U7	review-U7	opus	high	1	78977	4	fix	54	20738	1411476	72389	27	1.2764	stale readout; keyboard/tiny slices; rounding
 20:22	check	U7	recheck-U7	haiku	high	1	60366	1	ok	26	13427	537604	55226	13	0.0231	3 TRUE
 20:32	fix	U7	fix-U7	sonnet	high	2	66782	9	ok	32	17710	743718	60121	16	0.4920	3 fixed, 14/14
+20:34	merge	U7	integrate-U7	haiku	medium	1	38725	1	ok	24	6951	353058	33187	12	0.0136	GREEN 247df4f
