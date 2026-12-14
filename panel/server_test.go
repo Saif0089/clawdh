@@ -20,6 +20,7 @@ type harness struct {
 	store  *Store
 	client *http.Client
 	clock  time.Time
+	ps     *Server
 }
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, nil, nil) }
@@ -43,6 +44,7 @@ func newHarnessWith(t *testing.T, usage UsageReader, jobs Jobs) *harness {
 
 	ps := NewServer(store, secret, usage, jobs)
 	ps.now = func() time.Time { return h.clock }
+	h.ps = ps
 	h.srv = httptest.NewServer(ps.Handler())
 	t.Cleanup(h.srv.Close)
 

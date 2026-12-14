@@ -13,3 +13,10 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 16:12	review	U1	review2-U1	opus	xhigh	1	78895	11	fix	60	27829	1435411	70621	30	1.4089	4 findings, mostly cross-unit
 16:15	check	U1	recheck-U1	haiku	high	1	82518	3	ok	48	25693	1077355	76745	24	0.0390	4 TRUE; F1 F2 F4 covered by T7 T8
 16:16	merge	U1	integrate-U1	haiku	medium	1	37928	1	ok	30	5818	444496	32217	15	0.0138	GREEN 4a3b9a5
+16:22	build	U2	B-U2	sonnet	high	1	94951	5	ok	70	28550	2046646	88671	35	0.8450	T3-T6 pass
+16:29	review	U2	review-U2	opus	xhigh	1	97580	7	fix	70	31990	2195421	90829	35	1.8058	F1 stale 4-week re-add replaces one-year; F2 timeout
+16:31	ruling	U2	plan	opus	xhigh	5	270136	1	ok	196	137144	13548959	266758	96	7.5875	T5a T6a fix cards
+16:35	review	U2	review2-U2	opus	xhigh	1	95387	6	fix	64	31423	1823435	88699	32	1.7030	5 findings
+16:38	check	U2	recheck-U2	haiku	high	1	99669	4	ok	66	32776	1898160	94062	33	0.0542	F1-F5 TRUE, no cards
+16:41	ruling	U2	plan	opus	xhigh	6	287937	2	ok	212	148535	15483419	284381	103	8.3433	T4a T4b T4c T5b T5c
+16:46	fix	U2	fix-U2	sonnet	high	2	91331	5	ok	78	26204	2386641	84277	39	0.8380	7 fix cards

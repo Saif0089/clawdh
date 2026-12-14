@@ -89,7 +89,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestProbeRefusedTokenIsErrTokenRefused (401 and 403); TestProbeErrorNeverCarriesTheToken (500: err does not contain the token).
   Check: `go test -count=1 -run Probe -v ./internal/gateway/` -> 4 PASS
 
-- [ ] T3 The stored one-year credential and its kind   [routine]   [Sonnet · high]
+- [x] T3 The stored one-year credential and its kind   [routine]   [Sonnet · high]
   Files: panel/yearly.go (new), panel/yearly_test.go (new)
   Change: `const LoginKindYearly = "yearly"`; `const yearlyLifetime = 365 * 24 * time.Hour`;
   `func YearlyCredential(token, organizationID string, now time.Time) []byte` = JSON
@@ -101,7 +101,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   Test first: TestYearlyCredentialShape (LoginKind == "yearly", loginEndOf == now+365d, yearlyOrganization == org, LoginKind of a four-week blob == "").
   Check: `go test -count=1 -run Yearly ./panel/` -> ok
 
-- [ ] T4 POST /api/v1/accounts/yearly: put a one-year token on an existing account   [routine]   [Sonnet · high]
+- [x] T4 POST /api/v1/accounts/yearly: put a one-year token on an existing account   [routine]   [Sonnet · high]
   Files: panel/yearly.go, panel/server.go (route next to "POST /api/v1/accounts": `mux.HandleFunc("POST /api/v1/accounts/yearly", s.device(s.handleAttachYearly))`), panel/yearly_test.go
   Change: `var probeToken = func(ctx context.Context, token string) (gateway.ProbeResult, error) { return gateway.Probe(ctx, nil, token) }` (tests replace it);
   `func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev Device)`, body `{name,email,token,organizationId}`.
@@ -127,7 +127,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestYearlyTokenRefusedByAnthropic (ErrTokenRefused: 400); TestYearlyTokenForAnUnknownAccount (404).
   Check: `go test -count=1 -run Yearly -v ./panel/` -> all PASS
 
-- [ ] T5 Both kinds on the panel: switch back, say which kind, right wording   [routine]   [Sonnet · high]
+- [x] T5 Both kinds on the panel: switch back, say which kind, right wording   [routine]   [Sonnet · high]
   Files: panel/handlers.go (handleContribute refresh branch; accountView), panel/loginend.go, panel/notices.go (ShareWindow fill at :215), panel/client.go (ShareWindow), panel/yearly_test.go
   Change: handleContribute: when the held credential's kind is yearly, skip the not-newer guard; instead refuse only an incoming credential whose
   loginEndOf is known and not after now: 409 "That sign-in has already ended, so it cannot replace <name>'s one-year sign-in. Sign in to the account again on this machine first, then add it.";
@@ -139,7 +139,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestYearlyKindRidesOnTheCheckIn (check-in windows and /api/panel accounts carry loginKind "yearly"); TestYearlyLoginEndWarningSaysHowToRenew.
   Check: `go test -count=1 ./panel/` -> ok (TestRefreshingTheLoginNeedsANewerSignIn unchanged and passing)
 
-- [ ] T6 Client.AttachYearly   [routine]   [Sonnet · high]
+- [x] T6 Client.AttachYearly   [routine]   [Sonnet · high]
   Files: panel/client.go (next to Contribute), panel/yearly_test.go
   Change: Contributed gains `LoginKind string \`json:"loginKind,omitempty"\``;
   `func (c *Client) AttachYearly(ctx context.Context, name, email, token, organizationID string) (Contributed, error)` posts
@@ -330,3 +330,93 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
 - `clawdh-server diagnose` naming a one-year token as such instead of trying its (missing) refresh token.
 - A CLI path (`clawdh panel ...`) for the one-year sign-in; the page is the way in for now.
 - Going live: panel deploy, gateway side-by-side handover, client release, then darryl-epstein's token; delete /tmp/clawdh-yt after check 3.
+
+## Fix round 1 (U2)
+From logs/review-U2.txt. Tier: the unit's own (Sonnet · high). Files: panel/yearly.go, panel/handlers.go (the wasYearly branch :283-287, the collision warning :109, the contribute entry :212-230), panel/notices.go (:150), panel/client.go (AttachYearly), panel/yearly_test.go. Build order: T5c, T4c, T4a, T4b, T5a, T5b, T6a.
+
+- [x] T5a A one-year token refuses a four-week copy from before it   [routine]   [Sonnet · high]
+  Files: panel/yearly.go (mark struct, YearlyCredential, handleAttachYearly's match branch), panel/handlers.go (:283-287), panel/yearly_test.go
+  Change: the clawdhYearly mark gains `ReplacedLoginEndsAt int64 \`json:"replacedLoginEndsAt,omitempty"\`` (unix ms).
+  `func yearlyCredentialReplacing(token, organizationID string, now, replacedEnd time.Time) []byte` builds what YearlyCredential builds today plus that field (omitted when replacedEnd is zero);
+  YearlyCredential(token, organizationID, now) keeps its signature and returns yearlyCredentialReplacing(token, organizationID, now, time.Time{}) (U3's cards call it).
+  `func replacedLoginEnd(raw []byte) (time.Time, bool)` reads the field (false when absent or <= 0).
+  handleAttachYearly, inside the Mutate after re-finding the account: open its stored credential; replacedEnd = replacedLoginEnd(stored) when the stored kind is yearly (a re-attach carries it over),
+  else loginEndOf(stored) (the four-week sign-in being replaced); zero when neither has one. Seal yearlyCredentialReplacing(token, org, now, replacedEnd).
+  handleContribute wasYearly branch, for an incoming credential whose loginEndOf is known: not after now -> today's 409 "already ended" message, unchanged;
+  else, when the held credential has a replacedLoginEnd and the incoming end is not after it -> 409
+  "That is a copy of the four-week sign-in " + a.Name + " had before its one-year sign-in, and it stopped working when the one-year sign-in replaced it. Sign in to the account again on this machine first, then add it."
+  Otherwise accepted as now. An incoming credential with no date is accepted, as it is for a four-week account today. The four-week else-branch is untouched.
+  Test first (fourWeekAt and h.attach as in the existing tests): TestYearlyRefusesAFourWeekCopyFromBeforeIt (add "Team" with a four-week credential ending h.clock+10 d; attach a one-year token: 200;
+  POST /api/v1/accounts with ends +5 d -> 409 containing "before its one-year sign-in"; with ends +10 d -> 409 the same; the stored kind is still "yearly"; with ends +20 d -> 200 refreshed, kind "");
+  TestYearlyReattachKeepsTheReplacedLoginEnd (four-week +10 d, attach token A, attach token B: B's stored mark has replacedLoginEndsAt == +10 d; POST ends +5 d -> 409);
+  TestYearlyCredentialShape and TestYearlyAccountTakesAFourWeekSignInBack keep passing unchanged.
+  Check: `go test -count=1 ./panel/` -> ok
+
+- [x] T6a AttachYearly waits as long as the panel's calls to Anthropic can take   [routine]   [Sonnet · high]
+  Files: panel/yearly.go (probeWithin :107-111), panel/client.go (AttachYearly), panel/yearly_test.go
+  Change: in yearly.go `var yearlyProbeTimeout = 10 * time.Second`, used by probeWithin in place of the literal and by T4c's scope check; in client.go `var attachYearlyTimeout = 45 * time.Second`.
+  (The panel now makes up to three calls to Anthropic per attach, the scope check and two probes; each normally takes 1-3 s.)
+  AttachYearly posts with c.HTTP when set, else with `&http.Client{Timeout: attachYearlyTimeout}` (not c.http()'s 20 s). Every other client call keeps 20 s.
+  Test first: TestYearlyAttachClientOutwaitsBothProbes: (1) with the real values, attachYearlyTimeout >= 3*yearlyProbeTimeout + 10*time.Second;
+  (2) wiring, with a live stored four-week login and probeToken sleeping 150 ms per call (so two probes take about 300 ms): attachYearlyTimeout = 200 ms -> AttachYearly returns an error
+  (proves this var, not the 20 s default, governs; do not assert what the panel stored, that races the handler); attachYearlyTimeout = 2 s -> Contributed.LoginKind "yearly".
+  Restore both vars in t.Cleanup. The client must have HTTP nil.
+  Check: `go test -count=1 -run Yearly -v ./panel/` -> all PASS
+
+- [x] T4a A live four-week login that cannot be checked right now is not overruled by the machine   [routine]   [Sonnet · high]
+  Files: panel/yearly.go (handleAttachYearly, the "which Claude account" block at :193-212), panel/yearly_test.go
+  Change: when the stored credential is four-week and fourWeekAccessToken reports it live, probe its access token and:
+  success with a non-empty OrganizationID -> want = it; errors.Is(err, gateway.ErrTokenRefused) (Anthropic's own refusal) -> the login is dead, fall through to the machine's organizationId;
+  any other error, or success with an empty OrganizationID -> 502 "The account's current sign-in could not be checked with Anthropic just now, so the token was not used. Try again in a minute." and nothing is stored.
+  Not live (no access token, or claudeAiOauth.expiresAt not after now + 1 minute: the gateway's 4-minute poller keeps a working login's access token fresh, so a passed expiry means it could not renew it) -> fall through, as now.
+  Test first: TestYearlyLiveLoginCheckFailureIsNotOverruledByTheMachine (stored four-week login expiresAt +8 h; probeToken gives "org-1" for the new token and, for the stored access token:
+  `errors.New("the probe got HTTP 529")` -> attach with organizationId "org-1" = 502 containing "Try again", stored kind still "", the stored token probed once;
+  an empty OrganizationID -> 502; `fmt.Errorf("%w (HTTP 401)", gateway.ErrTokenRefused)` -> organizationId "org-1" = 200 and organizationId "org-9" = 409).
+  TestYearlyTokenCheckedAgainstTheLiveFourWeekLogin keeps passing unchanged.
+  Check: `go test -count=1 -run Yearly -v ./panel/` -> all PASS
+
+- [x] T4b Attaching the same token again keeps its end date   [routine]   [Sonnet · high]
+  Files: panel/yearly.go (the mark, handleAttachYearly's Mutate where T5a reads the stored credential), panel/yearly_test.go
+  Change: `func yearlyCreatedAt(raw []byte) (time.Time, bool)` reads clawdhYearly.createdAt (unix ms, false when absent or <= 0). In the Mutate: when the stored credential is yearly and its
+  claudeAiOauth.accessToken equals the incoming token, build with created = that createdAt instead of now (end = created + 365 d, so the stored expiresAt and refreshTokenExpiresAt do not move);
+  a different token uses now. The reply's loginEndsAt is created + 365 d. The activity line is the same "put a one-year sign-in on ..." line.
+  Test first: TestYearlyReattachingTheSameTokenKeepsItsEnd (attach token T at h.clock: loginEndsAt E = clock + 365 d; h.clock += 30 d; attach T again: 200, loginEndsAt == E, stored loginEndOf == E;
+  attach a different token U: loginEndsAt == the new clock + 365 d).
+  Check: `go test -count=1 -run Yearly -v ./panel/` -> all PASS
+
+- [x] T4c Refuse a normal sign-in token sent as a one-year one   [routine]   [Sonnet · high]
+  Files: panel/yearly.go (new tokenScope; handleAttachYearly right after the account lookup, before the first probe), panel/yearly_test.go
+  Change: a four-week access token also starts "sk-ant-oat01-", so the shape check alone cannot tell them apart. The one-year token has only the user:inference scope.
+  `var profileURL = "https://api.anthropic.com/api/oauth/profile"` (tests point it at httptest); `const (scopeInferenceOnly = "inference-only"; scopeProfile = "profile")`;
+  `var tokenScope = func(ctx context.Context, token string) (string, error)` (tests replace it): GET profileURL with Authorization "Bearer <token>", anthropic-beta "oauth-2025-04-20",
+  Accept "application/json" (the headers internal/usage/client.go:134-136 sends), an http.Client with Timeout yearlyProbeTimeout, at most 64 KiB of body read. Answer:
+  200 -> scopeProfile; 403 whose JSON has type "error", error.type "permission_error" and error.details.error_code "oauth_scope_insufficient" (the measured one-year reply,
+  /tmp/clawdh-yt/body_api_oauth_profile) -> scopeInferenceOnly; anything else (other status, other error type, HTML, not JSON, transport error) -> an error "the scope check got HTTP <n>" (never the token or the body).
+  The handler: scopeProfile -> 400 "That is a normal sign-in token, not a one-year one. Use One-year sign-in on the account's card to make one."; error -> 502
+  "That token could not be checked with Anthropic just now, so it was not used. Try again in a minute."; scopeInferenceOnly -> carry on to the probe as now. Nothing is stored on a refusal.
+  (That a four-week token gets 200 is inferred, not measured: /api/oauth/usage needs user:profile and the gateway reads it with four-week tokens every 4 minutes.)
+  The existing attach tests set tokenScope to return scopeInferenceOnly (in the shared test helper), so their expectations are unchanged.
+  Test first: TestYearlyScopeCheckReadsTheProfileReply (httptest at profileURL: 403 with the measured JSON body -> scopeInferenceOnly; 200 `{}` -> scopeProfile;
+  403 text/html "<html>403 Forbidden</html>" -> error; 500 -> error; 403 JSON with error_code "something_else" -> error; the request carried the three headers);
+  TestYearlyNormalSignInTokenIsRefused (tokenScope returns scopeProfile: 400 with "normal sign-in token", probeToken never called, stored credential unchanged;
+  tokenScope returns an error: 502 with "Try again").
+  Check: `go test -count=1 -run Yearly -v ./panel/` -> all PASS
+
+- [x] T5b A broken one-year account says make a new one-year sign-in, never re-add the login   [routine]   [Sonnet · high]
+  Files: panel/handlers.go (the RecentCollisions loop at :105-112), panel/notices.go (the collision notice at :148-151), panel/yearly_test.go
+  Change: for an account whose s.loginKind is LoginKindYearly (look it up with d.Account(id)): the board warning is
+  "Its one-year sign-in stopped working in the last day: Anthropic refused its token, which may have been revoked. Make a new one-year sign-in for it from the account's card on a clawdh page."
+  and the member notice body is name + "'s one-year sign-in stopped working — make a new one-year sign-in for it from the account's card on a clawdh page". Notice IDs stay as they are.
+  A four-week account keeps today's two strings exactly. Neither yearly text mentions another machine or re-adding the login.
+  Test first: TestYearlyBrokenLoginSaysMakeANewOneYearSignIn (newHarnessUsage with fakeUsage reporting a recent collision for a yearly account and for a four-week one:
+  GET /api/panel: the yearly account's warning contains "make a new one-year sign-in" and neither "Re-add" nor "another machine"; the four-week one's warning is today's string exactly;
+  a member's check-in notice for the yearly account contains "one-year sign-in stopped working" and not "re-add it"; the four-week notice is today's string exactly).
+  Check: `go test -count=1 ./panel/` -> ok
+
+- [x] T5c One-year tokens enter only through the checked endpoint   [routine]   [Sonnet · high]
+  Files: panel/handlers.go (handleContribute, right after decoding `raw`, before Seal at :226), panel/yearly_test.go
+  Change: if LoginKind(raw) == LoginKindYearly -> 400 "A one-year sign-in can only be put on an account with One-year sign-in on the account's card, which checks that it belongs to that account."
+  Nothing is sealed, stored, created or logged. Every other credential takes today's path.
+  Test first: TestYearlyContributeRefusesAMarkedCredential (credential = base64 of YearlyCredential("sk-ant-oat01-"+40 chars, "org-1", now): for the existing account -> 400, stored credential unchanged;
+  for a new name -> 400 and the account list is unchanged; probeToken and tokenScope never called).
+  Check: `go test -count=1 ./panel/` -> ok

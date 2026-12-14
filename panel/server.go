@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/enroll", s.handleEnroll)
 	mux.HandleFunc("POST /api/v1/checkin", s.device(s.handleCheckin))
 	mux.HandleFunc("POST /api/v1/accounts", s.device(s.handleContribute))
+	mux.HandleFunc("POST /api/v1/accounts/yearly", s.device(s.handleAttachYearly))
 	mux.HandleFunc("DELETE /api/v1/accounts/{id}", s.device(s.handleWithdraw))
 
 	// The public page an invite link opens. No session: it reveals only whether

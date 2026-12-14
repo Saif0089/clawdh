@@ -31,6 +31,8 @@ type accountView struct {
 	// card says it, so an ending is seen weeks ahead rather than on the day.
 	// Absent when the credential carries no date.
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" for a one-year sign-in, "" for the four-week one.
+	LoginKind string `json:"loginKind,omitempty"`
 	// Shared is everyone with gateway access to this account right now — many
 	// people can share one login, so this is a list, not one holder.
 	Shared []shareView `json:"shared,omitempty"`
@@ -105,6 +107,11 @@ func (s *Server) handlePanel(w http.ResponseWriter, r *http.Request) {
 			for i := range accounts {
 				if _, hit := col[accounts[i].ID]; hit {
 					accounts[i].Warning = "Its shared login stopped working in the last day — most likely the same account was used directly on another machine, which kills the copy the gateway holds. Re-add the login from that machine's clawdh page."
+					// A one-year sign-in has no refresh to lose and no other machine
+					// to blame: Anthropic refused the token itself.
+					if a, ok := d.Account(accounts[i].ID); ok && s.loginKind(*a) == LoginKindYearly {
+						accounts[i].Warning = "Its one-year sign-in stopped working in the last day: Anthropic refused its token, which may have been revoked. Make a new one-year sign-in for it from the account's card on a clawdh page."
+					}
 				}
 			}
 		}
@@ -223,6 +230,12 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 		fail(w, 400, "That does not look like a stored login.")
 		return
 	}
+	// A one-year sign-in is proven to belong to its account by the checked
+	// endpoint alone; this one never asks Anthropic, so it must not store one.
+	if LoginKind(raw) == LoginKindYearly {
+		fail(w, 400, "A one-year sign-in can only be put on an account with One-year sign-in on the account's card, which checks that it belongs to that account.")
+		return
+	}
 	sealed, err := s.secret.Seal(raw)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -276,7 +289,24 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 			// been refreshing the login) changes nothing for a login that has ended
 			// and would overwrite the live one with a stale one for a login that has
 			// not.
-			if held, ok := s.loginEnd(*a); ok {
+			// A one-year sign-in is replaced by any four-week one that has not
+			// already ended: its own end is a year off, so "newer" means nothing.
+			wasYearly := s.loginKind(*a) == LoginKindYearly
+			if wasYearly {
+				if incoming, ok := loginEndOf(raw); ok {
+					if !incoming.After(now) {
+						problem = 409
+						return errors.New("That sign-in has already ended, so it cannot replace " + a.Name + "'s one-year sign-in. Sign in to the account again on this machine first, then add it.")
+					}
+					// A copy of the four-week sign-in the one-year one replaced is
+					// dead (Anthropic ended it when the token was made), however
+					// much time it shows.
+					if held, ok := s.replacedLoginEnd(*a); ok && !incoming.After(held) {
+						problem = 409
+						return errors.New("That is a copy of the four-week sign-in " + a.Name + " had before its one-year sign-in, and it stopped working when the one-year sign-in replaced it. Sign in to the account again on this machine first, then add it.")
+					}
+				}
+			} else if held, ok := s.loginEnd(*a); ok {
 				if incoming, ok := loginEndOf(raw); ok && !incoming.After(held) {
 					problem = 409
 					return errors.New(sameSignInProblem(a.Name, held, now))
@@ -293,7 +323,11 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 				a.AddedBy = dev.PersonID
 			}
 			out.Refreshed = true
-			d.Log(now, who, "refreshed the login for "+a.Name+" from "+dev.Name)
+			if wasYearly {
+				d.Log(now, who, "replaced the one-year sign-in on "+a.Name+" with a four-week one from "+dev.Name)
+			} else {
+				d.Log(now, who, "refreshed the login for "+a.Name+" from "+dev.Name)
+			}
 		}
 		out.AccountID, out.Name = a.ID, a.Name
 		// Access to their own login. Kept if they already have it, so re-adding
