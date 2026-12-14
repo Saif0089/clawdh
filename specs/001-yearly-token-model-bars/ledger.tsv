@@ -30,3 +30,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 17:59	merge	U3	integrate-U3	haiku	medium	1	40126	3	ok	24	5580	360932	34656	12	0.0133	GREEN 1ab8859
 18:05	build	U4	B-U4	sonnet	high	1	79020	5	ok	46	21668	1217267	77103	23	0.6469	T10 T11 pass
 18:10	review	U4	review-U4	opus	high	1	77786	5	ok	46	21892	1129323	71325	23	1.2345	MERGE, 5 low notes
+18:14	merge	U4	integrate-U4	haiku	medium	1	39274	3	ok	28	6699	427690	33480	14	0.0143	GREEN fad919d
