@@ -611,3 +611,166 @@ test("removes an account and returns to the empty state", async ({ page }) => {
   await expect(page.locator("#accounts-empty")).toBeVisible();
   await expect(page.locator(".card")).toHaveCount(0);
 });
+
+// --- one-year sign-in ---------------------------------------------------
+
+// The token fakeclaude's `setup-token` makes (testdata/fakeclaude). The page
+// must never show it, and the panel must receive it.
+const FAKE_YEARLY_TOKEN = "sk-ant-oat01-FAKE" + "a1B2c3D4e5".repeat(9) + "-_x";
+
+// startFakePanel stands in for the panel a machine is enrolled with: it records
+// every JSON body it is sent and answers the two calls a one-year sign-in
+// makes. `checkin` is what the check-in answers.
+function startFakePanel(checkin = {}) {
+  const seen = [];
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        let body = null;
+        try { body = JSON.parse(raw); } catch (_) {}
+        seen.push({ method: req.method, url: req.url, body });
+        res.setHeader("Content-Type", "application/json");
+        if (req.method === "POST" && req.url === "/api/v1/accounts/yearly") {
+          res.end(JSON.stringify({
+            accountId: "a1",
+            name: body && body.name,
+            loginEndsAt: new Date(Date.now() + 365 * 86400_000).toISOString(),
+            loginKind: "yearly",
+          }));
+        } else if (req.method === "POST" && req.url === "/api/v1/checkin") {
+          res.end(JSON.stringify(checkin));
+        } else if (req.method === "GET" && req.url.startsWith("/api/v1/telemetry")) {
+          // The page's "Your usage" block asks while enrolled; an empty answer.
+          res.end("{}");
+        } else {
+          res.statusCode = 404;
+          res.end("{}");
+        }
+      });
+    });
+    srv.listen(0, "127.0.0.1", () => resolve({ srv, seen, url: `http://127.0.0.1:${srv.address().port}` }));
+  });
+}
+
+// enrol makes this machine answer to a fake panel; the returned function
+// undoes it so later tests see an unenrolled machine.
+function enrol(panelURL) {
+  const dir = path.join(workDir, "home", ".clawdh");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "panel-client.json");
+  fs.writeFileSync(file, JSON.stringify({ server: panelURL, deviceId: "dev-1", token: "tok-1" }));
+  return () => {
+    for (const f of ["panel-client.json", "shares.json", "windows.json"]) {
+      fs.rmSync(path.join(dir, f), { force: true });
+    }
+  };
+}
+
+function writeClaudeJSON(configDir, email, org) {
+  fs.writeFileSync(path.join(configDir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: email, organizationUuid: org } }));
+}
+
+test("gives an account a one-year sign-in without ever showing the token", async ({ page }) => {
+  const fake = await startFakePanel();
+  const unenrol = enrol(fake.url);
+  const account = await createAccount("Yearly Test");
+  writeClaudeJSON(account.configDir, "yearly@example.com", "org-1");
+  writeCredentials(account.configDir, { accessToken: "good-access-token", accessInHours: 5, refreshInDays: 20 });
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Test" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+
+    await expect(page.locator("#yearly-title")).toHaveText("Give Yearly Test a one-year sign-in");
+    await expect(page.locator("#yearly-note")).toContainText("yearly@example.com");
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+    await expect(page.locator("#yearly-link")).toHaveAttribute("href", /oauth\/authorize/);
+
+    await page.fill("#yearly-code", "abc#state");
+    await page.click("#yearly-go");
+    await expect(page.locator("#yearly-status")).toContainText("now runs on a one-year sign-in");
+    await expect(page.locator("#yearly-status")).toContainText("PKT");
+
+    const attach = fake.seen.find((r) => r.url === "/api/v1/accounts/yearly");
+    expect(attach.body.token).toBe(FAKE_YEARLY_TOKEN);
+    expect(attach.body.organizationId).toBe("org-1");
+    expect(await page.content()).not.toContain("sk-ant-oat01");
+  } finally {
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});
+
+test("cancelling a one-year sign-in closes the dialog and stops it", async ({ page }) => {
+  const fake = await startFakePanel();
+  const unenrol = enrol(fake.url);
+  const account = await createAccount("Yearly Cancel");
+  writeClaudeJSON(account.configDir, "cancel@example.com", "org-2");
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Cancel" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+    await page.click("#yearly-cancel");
+    await expect(page.locator("#yearly-dialog")).toBeHidden();
+    // Nothing was sent on, and the attempt is gone: its events are 404.
+    await expect.poll(async () => (await fetch(`${baseURL}/api/accounts/${account.id}/yearly/events`)).status).toBe(404);
+    expect(fake.seen.find((r) => r.url === "/api/v1/accounts/yearly")).toBeUndefined();
+  } finally {
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});
+
+test("an unenrolled machine is told how to join before a one-year sign-in", async ({ page }) => {
+  const account = await createAccount("Yearly Alone");
+  try {
+    let alerted = "";
+    page.on("dialog", async (d) => { alerted = d.message(); await d.dismiss(); });
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Alone" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect.poll(() => alerted).toContain("isn't connected to a panel");
+    await expect(page.locator("#yearly-dialog")).toBeHidden();
+  } finally {
+    await deleteAccount(account.id);
+  }
+});
+
+test("a one-year account can take a four-week sign-in back", async ({ page }) => {
+  const endsAt = new Date(Date.now() + 300 * 86400_000).toISOString();
+  const fake = await startFakePanel();
+  const unenrol = enrol(fake.url);
+  const dir = path.join(workDir, "home", ".clawdh");
+  const account = await createAccount("Yearly Share");
+  writeClaudeJSON(account.configDir, "share@example.com", "org-3");
+  writeCredentials(account.configDir, { accessToken: "good-access-token", accessInHours: 5, refreshInDays: 20 });
+  fs.writeFileSync(path.join(dir, "shares.json"), JSON.stringify([
+    { account: "Yearly Share", accountId: "a1", email: "share@example.com", slug: "yearly-share", gateway: "http://127.0.0.1:1", key: "k", contributed: true },
+  ]));
+  fs.writeFileSync(path.join(dir, "windows.json"), JSON.stringify([
+    { slug: "yearly-share", email: "share@example.com", sevenD: 0.2, updatedAt: new Date().toISOString(), loginEndsAt: endsAt, loginKind: "yearly" },
+  ]));
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Share" });
+    await expect(card.locator(".login-end-line")).toContainText("One-year sign-in ends");
+    await card.locator(".kebab-btn").click();
+    const refresh = card.locator(".share-btn");
+    await expect(refresh).toHaveText("Refresh on the panel");
+    await refresh.click();
+    await expect(page.locator("#share-note")).toContainText("one-year sign-in");
+    await expect(page.locator("#share-go")).toBeEnabled();
+  } finally {
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});

@@ -298,6 +298,31 @@
   </form>
 </dialog>
 
+<!-- Make a one-year sign-in for an account and put it on the panel. The token
+     is made and passed on by clawdh itself; this page never receives it. -->
+<dialog id="yearly-dialog">
+  <h2 id="yearly-title">Give an account a one-year sign-in</h2>
+  <p class="dialog-note" id="yearly-note"></p>
+  <p id="yearly-status" aria-live="polite">Starting…</p>
+  <div id="yearly-link-box" hidden>
+    <a id="yearly-link" href="#" target="_blank" rel="noopener"></a>
+    <button type="button" id="yearly-copy">Copy link</button>
+  </div>
+  <form id="yearly-form" hidden>
+    <label>
+      Code from the browser
+      <input id="yearly-code" type="text" autocomplete="off" spellcheck="false" placeholder="paste the code Claude shows">
+    </label>
+    <div class="dialog-actions">
+      <button type="submit" class="primary" id="yearly-go">Use this code</button>
+    </div>
+  </form>
+  <p id="yearly-err" class="row-err"></p>
+  <div class="dialog-actions">
+    <button type="button" id="yearly-cancel">Cancel</button>
+  </div>
+</dialog>
+
 <template id="account-row-template">
   <article class="card">
     <div class="card-top">
@@ -317,6 +342,7 @@
         </button>
         <div class="kebab-pop" role="menu" hidden>
           <button class="connect-btn" type="button" role="menuitem">Reconnect</button>
+          <button class="yearly-btn" type="button" role="menuitem">One-year sign-in…</button>
           <button class="share-btn" type="button" role="menuitem">Add to panel</button>
           <button class="withdraw-btn" type="button" role="menuitem" hidden>Take back off the panel</button>
           <button class="rename-btn" type="button" role="menuitem">Rename</button>
