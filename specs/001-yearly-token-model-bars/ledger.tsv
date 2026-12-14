@@ -12,3 +12,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 16:09	plan	-	plan	opus	xhigh	4	259979	7	ok	182	128569	11721569	253467	89	6.9442	F4 into T8
 16:12	review	U1	review2-U1	opus	xhigh	1	78895	11	fix	60	27829	1435411	70621	30	1.4089	4 findings, mostly cross-unit
 16:15	check	U1	recheck-U1	haiku	high	1	82518	3	ok	48	25693	1077355	76745	24	0.0390	4 TRUE; F1 F2 F4 covered by T7 T8
+16:16	merge	U1	integrate-U1	haiku	medium	1	37928	1	ok	30	5818	444496	32217	15	0.0138	GREEN 4a3b9a5
