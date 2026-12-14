@@ -603,3 +603,35 @@ func TestYearlyLiveLoginCheckFailureIsNotOverruledByTheMachine(t *testing.T) {
 		t.Errorf("a refused login, machine org-1 = %d %v, want 200", code, body)
 	}
 }
+
+func TestYearlyReattachingTheSameTokenKeepsItsEnd(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1", yearlyTok2: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+
+	code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, "")
+	if code != 200 {
+		t.Fatalf("attach = %d %v", code, body)
+	}
+	first, _ := body["loginEndsAt"].(string)
+	if want := h.clock.Add(365 * 24 * time.Hour).UTC().Format("2006-01-02T15:04"); !strings.HasPrefix(first, want) {
+		t.Fatalf("loginEndsAt = %q, want %s", first, want)
+	}
+	endBefore, _ := loginEndOf(h.storedCredential(id))
+
+	h.clock = h.clock.Add(30 * 24 * time.Hour)
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok, "")
+	if code != 200 || body["loginEndsAt"] != first {
+		t.Errorf("the same token again = %d loginEndsAt %v, want %s", code, body["loginEndsAt"], first)
+	}
+	if end, _ := loginEndOf(h.storedCredential(id)); !end.Equal(endBefore) {
+		t.Errorf("stored end moved: %v -> %v", endBefore, end)
+	}
+
+	code, body = h.attach(tok, "Team", "team@example.com", yearlyTok2, "")
+	if want := h.clock.Add(365 * 24 * time.Hour).UTC().Format("2006-01-02T15:04"); code != 200 || !strings.HasPrefix(fmt.Sprint(body["loginEndsAt"]), want) {
+		t.Errorf("a different token = %d %v, want %s", code, body["loginEndsAt"], want)
+	}
+}

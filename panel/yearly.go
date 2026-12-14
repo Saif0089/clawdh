@@ -33,6 +33,14 @@ const yearlyLifetime = 365 * 24 * time.Hour
 // its end date unchanged. clawdhYearly marks the kind and remembers which
 // organization the token was proven to belong to.
 func YearlyCredential(token, organizationID string, now time.Time) []byte {
+	return yearlyCredentialReplacing(token, organizationID, now, time.Time{})
+}
+
+// yearlyCredentialReplacing is YearlyCredential that also remembers when the
+// four-week sign-in it replaced was to end (replacedEnd, omitted when zero), so
+// a copy of that sign-in handed up later is known for what it is. now is the day
+// the token was made.
+func yearlyCredentialReplacing(token, organizationID string, now, replacedEnd time.Time) []byte {
 	end := now.Add(yearlyLifetime).UnixMilli()
 	type oauth struct {
 		AccessToken           string   `json:"accessToken"`
@@ -41,17 +49,49 @@ func YearlyCredential(token, organizationID string, now time.Time) []byte {
 		Scopes                []string `json:"scopes"`
 	}
 	type mark struct {
-		OrganizationID string `json:"organizationId"`
-		CreatedAt      int64  `json:"createdAt"`
+		OrganizationID      string `json:"organizationId"`
+		CreatedAt           int64  `json:"createdAt"`
+		ReplacedLoginEndsAt int64  `json:"replacedLoginEndsAt,omitempty"`
+	}
+	m := mark{OrganizationID: organizationID, CreatedAt: now.UnixMilli()}
+	if !replacedEnd.IsZero() {
+		m.ReplacedLoginEndsAt = replacedEnd.UnixMilli()
 	}
 	raw, _ := json.Marshal(struct {
 		O oauth `json:"claudeAiOauth"`
 		Y mark  `json:"clawdhYearly"`
 	}{
 		O: oauth{AccessToken: token, ExpiresAt: end, RefreshTokenExpiresAt: end, Scopes: []string{"user:inference"}},
-		Y: mark{OrganizationID: organizationID, CreatedAt: now.UnixMilli()},
+		Y: m,
 	})
 	return raw
+}
+
+// yearlyTimes reads the two dates of the clawdhYearly mark, in unix ms.
+func yearlyTimes(raw []byte) (createdAt, replacedEnd int64) {
+	var b struct {
+		Y *struct {
+			CreatedAt           int64 `json:"createdAt"`
+			ReplacedLoginEndsAt int64 `json:"replacedLoginEndsAt"`
+		} `json:"clawdhYearly"`
+	}
+	if json.Unmarshal(raw, &b) != nil || b.Y == nil {
+		return 0, 0
+	}
+	return b.Y.CreatedAt, b.Y.ReplacedLoginEndsAt
+}
+
+// yearlyCreatedAt is the day the stored one-year token was made.
+func yearlyCreatedAt(raw []byte) (time.Time, bool) {
+	c, _ := yearlyTimes(raw)
+	return time.UnixMilli(c), c > 0
+}
+
+// replacedLoginEnd is when the four-week sign-in a one-year token replaced was
+// to end; false when the credential does not say.
+func replacedLoginEnd(raw []byte) (time.Time, bool) {
+	_, r := yearlyTimes(raw)
+	return time.UnixMilli(r), r > 0
 }
 
 // yearlyMark reads the clawdhYearly object, nil when the credential has none.
@@ -290,13 +330,9 @@ func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev 
 		return
 	}
 
-	sealed, err := s.secret.Seal(YearlyCredential(token, res.OrganizationID, now))
-	if err != nil {
-		fail(w, 500, err.Error())
-		return
-	}
 	mismatch := want != res.OrganizationID
 	var gone bool
+	created := now
 	err = s.store.Mutate(func(d *Data) error {
 		who := d.personName(dev.PersonID)
 		a, ok := d.Account(acct.ID)
@@ -307,6 +343,29 @@ func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev 
 		if mismatch {
 			d.Log(now, who, "refused a one-year sign-in for "+a.Name+" from "+dev.Name+": it belongs to a different Claude account")
 			return nil
+		}
+		// The token's own date: the same token sent again keeps the end it had.
+		// The four-week sign-in being replaced (or the one a one-year sign-in
+		// already remembers replacing) is kept in the mark.
+		var replacedEnd time.Time
+		created = now
+		if s.secret != nil && a.HasLogin() {
+			if stored, err := s.secret.Open(a.Credential); err == nil {
+				if LoginKind(stored) == LoginKindYearly {
+					replacedEnd, _ = replacedLoginEnd(stored)
+					if access, _ := fourWeekAccessToken(stored, now); access == token {
+						if c, ok := yearlyCreatedAt(stored); ok {
+							created = c
+						}
+					}
+				} else {
+					replacedEnd, _ = loginEndOf(stored)
+				}
+			}
+		}
+		sealed, err := s.secret.Seal(yearlyCredentialReplacing(token, res.OrganizationID, created, replacedEnd))
+		if err != nil {
+			return err
 		}
 		a.Credential = sealed
 		d.Log(now, who, "put a one-year sign-in on "+a.Name+" from "+dev.Name)
@@ -331,7 +390,7 @@ func (s *Server) handleAttachYearly(w http.ResponseWriter, r *http.Request, dev 
 	writeJSON(w, 200, map[string]any{
 		"accountId":   acct.ID,
 		"name":        label,
-		"loginEndsAt": now.Add(yearlyLifetime).UTC(),
+		"loginEndsAt": created.Add(yearlyLifetime).UTC(),
 		"loginKind":   LoginKindYearly,
 	})
 }
