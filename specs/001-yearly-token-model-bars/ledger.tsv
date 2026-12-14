@@ -28,3 +28,5 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 17:25	ruling	U3	plan	opus	xhigh	7	310995	3	ok	228	162973	17542339	307711	110	9.2305	T7a T8a T8b T8c T6b
 17:55	fix	U3	fix-U3	opus	high	2	107649	29	ok	106	33055	3777131	100131	52	2.2180	5 fix cards
 17:59	merge	U3	integrate-U3	haiku	medium	1	40126	3	ok	24	5580	360932	34656	12	0.0133	GREEN 1ab8859
+18:05	build	U4	B-U4	sonnet	high	1	79020	5	ok	46	21668	1217267	77103	23	0.6469	T10 T11 pass
+18:10	review	U4	review-U4	opus	high	1	77786	5	ok	46	21892	1129323	71325	23	1.2345	MERGE, 5 low notes

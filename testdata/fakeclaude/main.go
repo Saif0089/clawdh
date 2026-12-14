@@ -8,6 +8,8 @@
 //	claude auth login --claudeai -> prints an auth URL, then either
 //	                                completes on its own or waits for a
 //	                                pasted code
+//	claude setup-token           -> prints an authorize link, waits for
+//	                                "<code>#<state>", prints a one-year token
 //
 // It is never shipped — tests and the e2e workflow build it and put it
 // on PATH. See docs/MANUAL_VERIFICATION.md for the real-login checklist
@@ -21,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,6 +42,8 @@ func main() {
 		authStatus(configDir)
 	case hasArgs(args, "auth", "login"):
 		authLogin(configDir)
+	case hasArgs(args, "setup-token"):
+		setupToken(configDir)
 	case hasArgs(args, "auth", "logout"):
 		_ = os.Remove(credentialsPath(configDir))
 	default:
@@ -128,6 +133,58 @@ func authLogin(configDir string) {
 	writeCredentials(configDir)
 	fmt.Println("\nLogin successful. You are now authenticated.")
 }
+
+// fakeYearlyToken is the token the fake makes (110 chars). Tests repeat this
+// constant; it never touches the account's credentials file.
+var fakeYearlyToken = "sk-ant-oat01-FAKE" + strings.Repeat("a1B2c3D4e5", 9) + "-_x"
+
+// setupToken mirrors `claude setup-token`: an authorize link, a wait for the
+// "<code>#<state>" the browser shows, then the token on screen once. It must
+// never see a token in its own environment (the real one would use it instead
+// of asking for a sign-in), and it never writes a credentials file.
+func setupToken(configDir string) {
+	if os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" || os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" {
+		fmt.Fprintln(os.Stderr, "fakeclaude: a token leaked into setup-token's environment")
+		os.Exit(3)
+	}
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeclaude: creating config dir:", err)
+		os.Exit(1)
+	}
+	// A marker proving where it ran: tests check no account directory got it.
+	_ = os.WriteFile(filepath.Join(configDir, ".setup-token-ran"), []byte("1"), 0o600)
+
+	fmt.Println("Opening browser to sign in…")
+	fmt.Println("If the browser didn't open, visit: " + fakeSetupTokenURL)
+	fmt.Print("Paste code here if prompted > ")
+	if os.Getenv("FAKECLAUDE_NEVER_COMPLETE") != "" {
+		// Not select{}: with nothing else running Go reports a deadlock and exits.
+		time.Sleep(time.Hour)
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakeclaude: reading code:", err)
+		os.Exit(1)
+	}
+	if !strings.Contains(line, "#") {
+		fmt.Println("\nOAuth error: Invalid code. Please make sure the full code was copied")
+		os.Exit(1)
+	}
+	fmt.Println("\n✓ Long-lived authentication token created successfully!")
+	fmt.Println()
+	if os.Getenv("FAKECLAUDE_SLOW_TOKEN") != "" {
+		fmt.Print("Your OAuth token (valid for 1 year): " + fakeYearlyToken[:40])
+		time.Sleep(700 * time.Millisecond)
+		fmt.Println(fakeYearlyToken[40:])
+	} else {
+		fmt.Println("Your OAuth token (valid for 1 year): " + fakeYearlyToken)
+	}
+	fmt.Println()
+	fmt.Println("Store this token securely. You won't be able to see it again.")
+	time.Sleep(200 * time.Millisecond)
+}
+
+const fakeSetupTokenURL = "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=fake&code_challenge_method=S256&state=fakestate"
 
 // loginDelay is how long the fake waits before completing a login.
 func loginDelay() time.Duration {

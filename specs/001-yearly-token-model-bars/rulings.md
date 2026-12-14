@@ -25,3 +25,5 @@ Ruling (top seat, C5 -> T8a): a refusal that finds the manager already dropped o
 Ruling (top seat, C6 -> T8b): a refused one-year account is watched again once a member request gets a real Anthropic reply after the refusal, or its stored credential changes; still-refused ones re-checked at most hourly; 4-week ended logins stay ended - one refusal must not stop the weekly reading for good - cost if wrong: one tiny request an hour per revoked token.
 Ruling (top seat, C4 -> T8c; C3 -> T6b): test-only - the idle test's traffic step is made to discriminate; panel test fakes get a mutex - cost if wrong: none.
 Ruling (fix-U3): a one-year account ended because its year ran out (no refusal time) stays ended and is not re-checked hourly - only a sign-in renews it - cost if wrong: none.
+Ruling (B-U4): the setup-token env also drops CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR so the throwaway directory wins - cost if wrong: the sign-in would run against the account's real directory.
+Ruling (B-U4): the events channel closes only after the temp directory is removed (2 s retry for Windows); failure messages blank token-like text - cost if wrong: none.

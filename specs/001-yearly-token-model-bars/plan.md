@@ -217,7 +217,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   Test first: it is the test; without the env var it reports SKIP.
   Check: `go test -count=1 -run TestRealYearlyToken -v ./cmd/clawdh-server/` -> SKIP here; the coordinator runs acceptance check 3.
 
-- [ ] T10 Drive `claude setup-token` and capture the token   [routine]   [Sonnet · high]
+- [x] T10 Drive `claude setup-token` and capture the token   [routine]   [Sonnet · high]
   Files: internal/ptyauth/setuptoken.go (new), internal/ptyauth/session.go (Event, Session, SubmitCode), internal/ptyauth/setuptoken_test.go (new), internal/ptyauth/realclaude_test.go,
   and the fake at the REPO ROOT: testdata/fakeclaude/main.go (the one session_test.go's buildFakeClaude builds from `../../testdata/fakeclaude`).
   Change: Event gains `Token string \`json:"-"\`` and `EndsAt string \`json:"endsAt,omitempty"\``; `const EventToken EventType = "token"`; Config gains `TempParent string`;
@@ -248,7 +248,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestRealSetupTokenCapturesTheToken (CLAWDH_REAL_SETUP_TOKEN_CODE_FILE set: logs the URL, polls the file up to 10 min, submits its trimmed content, writes the token to CLAWDH_REAL_SETUP_TOKEN_OUT with mode 600, logs only its length).
   Check: `go test -count=1 -run SetupToken -v ./internal/ptyauth/` -> 4 PASS, 2 SKIP; `go test -count=1 ./internal/ptyauth/` -> ok.
 
-- [ ] T11 The account's organization, read locally   [routine]   [Sonnet · high]
+- [x] T11 The account's organization, read locally   [routine]   [Sonnet · high]
   Files: internal/accounts/discover.go (next to identityFor), internal/accounts/organization_test.go (new)
   Change: `func OrganizationOf(configDir string) (organizationID, email string)` - same identityDir rule as identityFor ("" = home), ReadOAuthAccount,
   oauthAccount.organizationUuid and emailAddress; "" when missing. Needs no credential.

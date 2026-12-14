@@ -64,19 +64,7 @@ func DiscoverLogins(list []Account) []DiscoveredLogin {
 // (from the captured credential). The email lives in ~/.claude.json for the
 // default login and in <configDir>/.claude.json for a managed one.
 func identityFor(configDir string, cred []byte) (email, plan string) {
-	// The default login's identity lives in ~/.claude.json (in the home dir); a
-	// managed account's lives in <configDir>/.claude.json.
-	identityDir := configDir
-	if identityDir == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			identityDir = home
-		}
-	}
-	if oa, err := ReadOAuthAccount(identityDir); err == nil && oa != nil {
-		if e, ok := oa["emailAddress"].(string); ok {
-			email = e
-		}
-	}
+	_, email = OrganizationOf(configDir)
 	var c struct {
 		O struct {
 			SubscriptionType string `json:"subscriptionType"`
@@ -86,6 +74,24 @@ func identityFor(configDir string, cred []byte) (email, plan string) {
 		plan = c.O.SubscriptionType
 	}
 	return email, plan
+}
+
+// OrganizationOf reads the organization id and the email Claude wrote for an
+// account into its own .claude.json (oauthAccount), "" for whatever is missing.
+// It needs no credential. A managed account's file is <configDir>/.claude.json;
+// the default login's (configDir == "") is ~/.claude.json.
+func OrganizationOf(configDir string) (organizationID, email string) {
+	identityDir := configDir
+	if identityDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			identityDir = home
+		}
+	}
+	if oa, err := ReadOAuthAccount(identityDir); err == nil && oa != nil {
+		organizationID, _ = oa["organizationUuid"].(string)
+		email, _ = oa["emailAddress"].(string)
+	}
+	return organizationID, email
 }
 
 // signInEnd reads when a captured credential's refresh token runs out. Only the
