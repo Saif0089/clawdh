@@ -339,3 +339,108 @@ func currentAccount(t *testing.T, u *dbUpstream, _ *fakeBackend) panel.Account {
 	}
 	return *acct
 }
+
+// usageEndpointAnswering is a usage client whose endpoint answers one usage
+// report (a weekly reading and one model's own bar) to the token want, and
+// fails the test for any other token.
+func usageEndpointAnswering(t *testing.T, want string) *usage.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+want {
+			t.Errorf("the usage endpoint was asked with %q, want the token %q", got, want)
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(`{"limits": [
+			{"kind": "weekly_scoped", "group": "weekly", "percent": 6, "resets_at": "2026-09-08T13:59:59.999999+00:00",
+			 "scope": {"model": {"display_name": "Fable"}}},
+			{"kind": "weekly_all", "group": "weekly", "percent": 59, "resets_at": "2026-09-08T13:59:59.999999+00:00"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &usage.Client{Endpoint: srv.URL, HTTPClient: srv.Client()}
+}
+
+// snapshotAccount is acct1 copied out of the state a poll round starts from.
+func snapshotAccount(t *testing.T, u *dbUpstream) panel.Account {
+	t.Helper()
+	d := u.snapshot()
+	acct, ok := d.Account("acct1")
+	if !ok {
+		t.Fatal("acct1 is gone")
+	}
+	return *acct
+}
+
+func TestYearlyStaleRoundDoesNotUndoAOneYearToken(t *testing.T) {
+	u, b, _, s := newTestUpstream(t)
+	if got := resolveToken(t, u); got != "at-1" {
+		t.Fatalf("four-week login served %q, want at-1", got)
+	}
+	stale := snapshotAccount(t, u)
+	storeAccountCredential(t, u, b, sealedYearly(t, s, "sk-ant-oat01-y", "org-1", time.Now()))
+	if got := resolveToken(t, u); got != "sk-ant-oat01-y" {
+		t.Fatalf("after a one-year token was stored, served %q, want it", got)
+	}
+	served := cachedManager(u, "acct1")
+	m, err := u.managerFor(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m != served {
+		t.Fatal("an older copy of the account built a new manager")
+	}
+	if tok, err := m.Token(context.Background()); err != nil || tok != "sk-ant-oat01-y" {
+		t.Fatalf("manager for the older copy gives %q (%v), want the one-year token", tok, err)
+	}
+	reading := gateway.ProbeResult{Status: 200, HasWindows: true, Windows: gateway.Windows{SevenD: 0.03}}
+	u.probe = func(context.Context, string) (gateway.ProbeResult, error) { return reading, nil }
+	pollOne(context.Background(), u, usageEndpointAnswering(t, "at-1"), stale)
+	if got := resolveToken(t, u); got != "sk-ant-oat01-y" {
+		t.Fatalf("after a round holding the older copy, served %q, want the one-year token", got)
+	}
+}
+
+func TestYearlyStaleRoundDoesNotProbeAFourWeekLogin(t *testing.T) {
+	u, b, db, s := newTestUpstream(t)
+	storeAccountCredential(t, u, b, sealedYearly(t, s, "sk-ant-oat01-y", "org-1", time.Now()))
+	if got := resolveToken(t, u); got != "sk-ant-oat01-y" {
+		t.Fatalf("served %q, want the one-year token", got)
+	}
+	stale := snapshotAccount(t, u)
+	storeAccountCredential(t, u, b, sealedLogin(t, s, "at-4w", "rt-4w", time.Now().Add(8*time.Hour)))
+	var probes atomic.Int32
+	u.probe = func(_ context.Context, token string) (gateway.ProbeResult, error) {
+		probes.Add(1)
+		return gateway.ProbeResult{Status: 200, HasWindows: true, Windows: gateway.Windows{SevenD: 0.03}}, nil
+	}
+	pollOne(context.Background(), u, usageEndpointAnswering(t, "at-4w"), stale)
+	if n := probes.Load(); n != 0 {
+		t.Fatalf("a four-week login was probed %d times as a one-year account", n)
+	}
+	for _, c := range windowCalls(db) {
+		if c.models != nil && len(c.models) == 0 {
+			t.Fatalf("a stored reading cleared the four-week per-model bars: %+v", c)
+		}
+	}
+	if got := resolveToken(t, u); got != "at-4w" {
+		t.Fatalf("after the round, served %q, want the four-week at-4w", got)
+	}
+}
+
+func TestYearlyProbeResultIsDroppedWhenTheLoginChangedMeanwhile(t *testing.T) {
+	u, b, db, s := newTestUpstream(t)
+	storeAccountCredential(t, u, b, sealedYearly(t, s, "sk-ant-oat01-y", "org-1", time.Now()))
+	acct := snapshotAccount(t, u)
+	u.probe = func(context.Context, string) (gateway.ProbeResult, error) {
+		storeAccountCredential(t, u, b, sealedLogin(t, s, "at-4w", "rt-4w", time.Now().Add(8*time.Hour)))
+		return gateway.ProbeResult{Status: 200, HasWindows: true, Windows: gateway.Windows{SevenD: 0.03}}, nil
+	}
+	pollOne(context.Background(), u, usageEndpointThatMustNotBeAsked(t), acct)
+	if calls := windowCalls(db); len(calls) != 0 {
+		t.Fatalf("a probe of a replaced one-year token was stored: %+v", calls)
+	}
+	if u.knownEnded(acct) || u.knownEnded(currentAccount(t, u, b)) {
+		t.Fatal("a dropped probe marked the account as ended")
+	}
+}

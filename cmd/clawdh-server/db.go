@@ -413,6 +413,19 @@ func (u *dbUpstream) markEndedWith(acct panel.Account, err error, note string) {
 	u.noteLoginFailure(acct.Name, err)
 }
 
+// newest is the account as the gateway last read it (false when it is gone).
+// Every read lands in u.data before anyone sees it, so this is never older than
+// a copy a caller holds.
+func (u *dbUpstream) newest(acct panel.Account) (panel.Account, bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	cur, ok := u.data.Account(acct.ID)
+	if !ok {
+		return panel.Account{}, false
+	}
+	return *cur, true
+}
+
 // isYearly reports whether an account holds a one-year token.
 func (u *dbUpstream) isYearly(acct panel.Account) bool {
 	raw, err := u.secret.Open(acct.Credential)
@@ -455,9 +468,16 @@ func (u *dbUpstream) forget(accountID string) {
 // to or from a one-year token builds a new manager: the manager never adopts a
 // stored credential with no refresh token, so a one-year token put on an
 // account the gateway is serving would otherwise wait for a restart.
+//
+// It always works from the account as last read (u.data), never from the
+// caller's copy: a poll round holds a copy from its start, and building from it
+// would bring back a credential replaced since.
 func (u *dbUpstream) managerFor(acct panel.Account) (*gateway.Manager, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if cur, ok := u.data.Account(acct.ID); ok {
+		acct = *cur
+	}
 	sealed := string(acct.Credential)
 	if m, ok := u.managers[acct.ID]; ok {
 		if u.managerSeen[acct.ID] == sealed {
