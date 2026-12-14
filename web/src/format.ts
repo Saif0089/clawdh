@@ -53,6 +53,23 @@ export function pct(frac: number): string {
   return Math.round(p) + "%";
 }
 
+// shareLabels turns one person's slice fractions into percent labels that add up
+// to the person's shown total (largest-remainder rounding): rounding each label
+// on its own gives 34 + 34 + 33 for three thirds of a whole week. total is the
+// person's part of the whole (1 = everything), shown the way pct shows it: whole
+// percents, or tenths under 1%. fracs sum to 1.
+export function shareLabels(total: number, fracs: number[]): string[] {
+  const p = (total || 0) * 100;
+  const unit = p > 0 && p < 1 ? 10 : 1;
+  const units = Math.round(p * unit);
+  const exact = fracs.map((f) => f * units);
+  const parts = exact.map((e) => Math.floor(e + 1e-9));
+  let left = units - parts.reduce((a, n) => a + n, 0);
+  const order = exact.map((e, i) => i).sort((a, b) => (exact[b] - parts[b]) - (exact[a] - parts[a]) || a - b);
+  for (let k = 0; left > 0 && order.length > 0; k = (k + 1) % order.length, left--) parts[order[k]]++;
+  return parts.map((n) => (unit === 10 ? (n / 10).toFixed(1) : String(n)) + "%");
+}
+
 // agoFrom is the freshness line on a board: how old its newest reading is, and
 // whether that is old enough to call stale (over two minutes — a board polls
 // every 12 s, so anything older means the gateway has seen no traffic or the

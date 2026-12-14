@@ -92,8 +92,8 @@ test("Who spent the week: each person's bar is split by model", async ({ page })
 
   // tapping a slice shows its exact share
   await alice.locator('[data-slice="Opus"]').click();
-  await expect(card.getByText("18% of this week").first()).toBeVisible();
-  await expect(card.locator('[data-testid="picked"]')).toContainText("Alice · Opus · 18% of this week");
+  // (readout format per the U7 review ruling: every model's share for that person)
+  await expect(card.locator('[data-testid="picked"]')).toContainText("Alice · Fable / Mythos 9% · Opus 18% · Sonnet 3% of this week");
 });
 
 test("Everyone, across all accounts: the same split, without a percentage", async ({ page }) => {
@@ -109,4 +109,159 @@ test("Everyone, across all accounts: the same split, without a percentage", asyn
   await expect(removed).toBeVisible();
   await expect(removed.locator("[data-slice]")).toHaveCount(0);
   await expect(page.getByText("Opus 60%")).toHaveCount(0);
+});
+
+// --- the readout and the bar as a control (U7 review) -----------------------
+//
+// A fixture whose answer depends on the period asked for and can be changed
+// while the page is open, so a reload (every 12 s) brings different data.
+
+const M = (model, weighted) => ({ model, weighted, input: 0, output: 0, cacheCreation: 0, cacheRead: 0 });
+
+// person: { id, name, models: [[model, weighted], ...], ofWeekly }
+async function openLive(page, state) {
+  await page.addInitScript(() => localStorage.setItem("clawdh:intro:v1", "1"));
+  await page.route("**/api/**", (route) => {
+    const u = new URL(route.request().url());
+    const win = u.searchParams.get("window") || "week";
+    const people = state[win] || [];
+    const withModels = people.map((p) => ({ id: p.id, name: p.name, weighted: p.models.reduce((a, m) => a + m[1], 0), ofWeekly: p.ofWeekly, byModel: p.models.map(([m, w]) => M(m, w)) }));
+    const json = (o) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(o) });
+    const total = withModels.reduce((a, p) => a + p.weighted, 0);
+    if (u.pathname === "/api/status") return json({ needsSetup: false, signedIn: true, actor: "Test" });
+    if (u.pathname === "/api/panel") return json({ accounts: [], people: [], activity: [] });
+    if (u.pathname === "/api/usage/accounts")
+      return json({
+        asOf: new Date().toISOString(),
+        accounts: [{
+          accountId: "a1", name: "Team", sevenD: 0.5, updatedAt: new Date().toISOString(), hasReading: true,
+          weekBasis: "history", unaccounted: 0, tokensPerWeek: 3000, weighted: total, byModel: [], people: withModels,
+        }],
+      });
+    if (u.pathname === "/api/usage/people")
+      return json({ window: win, asOf: new Date().toISOString(), removedPeople: 0, subjects: withModels.map((p) => ({ id: p.id, name: p.name, weighted: p.weighted, byModel: p.byModel })) });
+    return json({});
+  });
+  await page.goto(base + "/");
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+}
+
+const aliceWeek = () => ({ id: "p1", name: "Alice", ofWeekly: 0.3, models: [["claude-opus-5", 600], ["claude-fable-1", 300], ["claude-sonnet-5", 100]] });
+const bobWeek = () => ({ id: "p2", name: "Bob", ofWeekly: 0.1, models: [["claude-haiku-5", 50]] });
+
+test("the tapped readout is cleared when the period is switched", async ({ page }) => {
+  const state = {
+    week: [aliceWeek(), bobWeek()],
+    day: [{ id: "p1", name: "Alice", ofWeekly: 0.05, models: [["claude-sonnet-5", 200]] }],
+  };
+  await openLive(page, state);
+  const card = page.locator('[data-testid="who-week"]');
+  await card.locator('[data-testid="split-bar"]').first().click();
+  await expect(card.locator('[data-testid="picked"]')).toContainText("Opus 18%");
+
+  await page.getByRole("button", { name: "Day", exact: true }).click();
+  // the card now shows Alice's day: only Sonnet, and the old readout is gone
+  await expect(card.locator('[data-slice="Sonnet"]')).toHaveCount(1);
+  await expect(card.locator('[data-slice="Opus"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="picked"]')).toHaveCount(0);
+  await expect(page.getByText("Opus 18%")).toHaveCount(0);
+
+  // a new tap reads the new period
+  await card.locator('[data-testid="split-bar"]').first().click();
+  await expect(card.locator('[data-testid="picked"]')).toContainText("Sonnet 5%");
+});
+
+test("the tapped readout is recomputed on a reload and cleared when the person is gone", async ({ page }) => {
+  const state = { week: [aliceWeek(), bobWeek()] };
+  await openLive(page, state);
+  const card = page.locator('[data-testid="who-week"]');
+  const alice = card.locator('[data-testid="split-bar"]').first();
+  await alice.click();
+  await expect(card.locator('[data-testid="picked"]')).toContainText("Opus 18%");
+
+  // the next reload (every 12 s): Alice now used one model only, at a different share
+  state.week = [{ id: "p1", name: "Alice", ofWeekly: 0.2, models: [["claude-sonnet-5", 400]] }, bobWeek()];
+  await expect(card.locator('[data-slice="Opus"]')).toHaveCount(0, { timeout: 30_000 });
+  await expect(card.locator('[data-testid="picked"]')).toContainText("Sonnet 20%");
+  await expect(card.locator('[data-testid="picked"]')).not.toContainText("Opus");
+
+  // and then she is gone from the period: no readout is left behind
+  state.week = [bobWeek()];
+  await expect(card.getByText("Alice")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('[data-testid="picked"]')).toHaveCount(0);
+  await expect(card.locator('[data-testid="split-bar"]')).toHaveCount(1);
+});
+
+test("each person's bar is one keyboard control; its readout lists every model", async ({ page }) => {
+  await openLive(page, { week: [aliceWeek(), bobWeek()] });
+  const card = page.locator('[data-testid="who-week"]');
+  const bar = card.locator('[data-testid="split-bar"]').first();
+
+  // reachable by Tab: the bar is a button, in the tab order
+  await expect(bar).toHaveAttribute("role", "button");
+  await expect(bar).toHaveAttribute("tabindex", "0");
+  let reached = false;
+  for (let i = 0; i < 30 && !reached; i++) {
+    await page.keyboard.press("Tab");
+    reached = await bar.evaluate((el) => el === document.activeElement);
+  }
+  expect(reached).toBe(true);
+
+  // Enter opens the readout with every model's share; Space closes it again, and opens it
+  await page.keyboard.press("Enter");
+  const picked = card.locator('[data-testid="picked"]');
+  await expect(picked).toHaveText("Alice · Fable / Mythos 9% · Opus 18% · Sonnet 3% of this week · 1.0K tokens");
+  await page.keyboard.press("Space");
+  await expect(picked).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(picked).toHaveCount(1);
+
+  // the slice hover titles stay as they were
+  await expect(bar.locator('[data-slice="Opus"]')).toHaveAttribute("title", "Alice · Opus · 18% of this week · 600 tokens");
+});
+
+test("a tap anywhere on the bar toggles the readout, even on a thin slice", async ({ page }) => {
+  // Sonnet is 2% of Alice's bar: a sliver under a finger
+  const state = { week: [{ id: "p1", name: "Alice", ofWeekly: 0.5, models: [["claude-opus-5", 1000], ["claude-sonnet-5", 20]] }] };
+  await openLive(page, state);
+  const box = page.locator('[data-testid="everyone"]');
+  const bar = box.locator('[data-testid="split-bar"]').first();
+  const picked = box.locator('[data-testid="picked"]');
+  await expect(bar.locator('[data-slice="Sonnet"]')).toHaveCount(1);
+  const b = await bar.boundingBox();
+  // far right edge of the bar, on the sliver: opens
+  await bar.click({ position: { x: b.width - 2, y: b.height / 2 } });
+  await expect(picked).toHaveText("Alice \u00b7 Opus 98% \u00b7 Sonnet 2% \u00b7 1.0K tokens");
+  // left edge, on the big slice: closes; middle: opens again
+  await bar.click({ position: { x: 2, y: b.height / 2 } });
+  await expect(picked).toHaveCount(0);
+  await bar.click({ position: { x: b.width / 2, y: b.height / 2 } });
+  await expect(picked).toHaveCount(1);
+});
+
+test("a person's parts add up to their total (largest remainder)", async ({ page }) => {
+  // thirds of the whole week: plain rounding gives 34 + 34 + 33 = 101
+  const thirds = { id: "p1", name: "Thirds", ofWeekly: 1, models: [["claude-opus-5", 335], ["claude-sonnet-5", 335], ["claude-haiku-5", 330]] };
+  await openLive(page, { week: [thirds] });
+  const num = (s) => Number(/(\d+)% of this week/.exec(s)[1]);
+
+  const card = page.locator('[data-testid="who-week"]');
+  await expect(card.locator("[data-slice]")).toHaveCount(3);
+  const titles = await card.locator("[data-slice]").evaluateAll((els) => els.map((e) => e.getAttribute("title")));
+  expect(titles.length).toBe(3);
+  expect(titles.map(num).reduce((a, n) => a + n, 0)).toBe(100);
+
+  await card.locator('[data-testid="split-bar"]').first().click();
+  const text = await card.locator('[data-testid="picked"]').innerText();
+  const parts = [...text.matchAll(/(?:Opus|Sonnet|Haiku) (\d+)%/g)].map((m) => Number(m[1]));
+  expect(parts.length).toBe(3);
+  expect(parts.reduce((a, n) => a + n, 0)).toBe(100);
+
+  // the same on the list without a plan share: a person's models add to 100%
+  const box = page.locator('[data-testid="everyone"]');
+  await box.locator('[data-testid="split-bar"]').first().click();
+  const t2 = await box.locator('[data-testid="picked"]').innerText();
+  const p2 = [...t2.matchAll(/(?:Opus|Sonnet|Haiku) (\d+)%/g)].map((m) => Number(m[1]));
+  expect(p2.length).toBe(3);
+  expect(p2.reduce((a, n) => a + n, 0)).toBe(100);
 });
