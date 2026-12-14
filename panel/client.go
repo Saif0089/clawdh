@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -202,6 +203,9 @@ type ShareWindow struct {
 	// extends it, so the page says so ahead of time and the refresh dialog
 	// compares it with the sign-in on this machine.
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" when the sign-in behind this account is a one-year
+	// token, "" for the ordinary four-week sign-in.
+	LoginKind string `json:"loginKind,omitempty"`
 	// Models are the per-model weekly allowances — the "This week, Fable" bar
 	// that /usage shows beside the weekly total. See ModelWindow.
 	Models []ModelWindow `json:"models,omitempty"`
@@ -383,6 +387,8 @@ type Contributed struct {
 	Refreshed bool   `json:"refreshed"`
 	// LoginEndsAt is when the sign-in just handed up runs out (zero: unknown).
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" when the account now holds a one-year sign-in.
+	LoginKind string `json:"loginKind,omitempty"`
 }
 
 // Contribute hands a login signed in on this machine up to the panel, as the
@@ -404,6 +410,56 @@ func (c *Client) Contribute(ctx context.Context, name, email, plan string, crede
 	}
 	if out.Error != "" {
 		return Contributed{}, errors.New(out.Error)
+	}
+	return out.Contributed, nil
+}
+
+// attachYearlyTimeout is how long AttachYearly waits for the panel. Tests change it.
+var attachYearlyTimeout = 45 * time.Second
+
+// AttachYearly puts a one-year token (from `claude setup-token`) on an account
+// the panel already has. The panel proves the token belongs to that account's
+// Claude account before it keeps it, and its reason for refusing comes back
+// as the error, even when the refusal is its own 502 ("could not be checked
+// with Anthropic"), because the person needs to read why.
+func (c *Client) AttachYearly(ctx context.Context, name, email, token, organizationID string) (Contributed, error) {
+	var out struct {
+		Contributed
+		Error string `json:"error"`
+	}
+	body := map[string]string{"name": name, "email": email, "token": token, "organizationId": organizationID}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		return Contributed{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Config.Server+"/api/v1/accounts/yearly", &buf)
+	if err != nil {
+		return Contributed{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.Config.Token)
+	// The panel makes up to three calls to Anthropic before it answers, so this
+	// waits longer than the 20 seconds every other call here does.
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: attachYearlyTimeout}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return Contributed{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return Contributed{}, ErrNotEnrolled
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil && resp.StatusCode < 300 {
+		return Contributed{}, err
+	}
+	if out.Error != "" {
+		return Contributed{}, errors.New(out.Error)
+	}
+	if resp.StatusCode >= 300 {
+		return Contributed{}, errors.New("the panel answered " + resp.Status)
 	}
 	return out.Contributed, nil
 }

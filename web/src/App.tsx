@@ -422,7 +422,7 @@ function Accounts({ data, reload, ask }: { data: Panel; reload: () => void; ask:
                     ].filter(Boolean).join(" · ")}
                   </div>
                   {(() => {
-                    const end = a.hasLogin ? loginEndLine(a.loginEndsAt) : null;
+                    const end = a.hasLogin ? loginEndLine(a.loginEndsAt, a.loginKind) : null;
                     if (!end) return null;
                     const tone = end.tone === "crit" ? "text-crit" : end.tone === "warn" ? "text-warn" : "text-faint";
                     return <div data-testid="login-end" className={`mt-1 text-[13px] ${tone}`}>{end.text}</div>;

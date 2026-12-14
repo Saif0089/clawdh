@@ -1,0 +1,6 @@
+cores: 12 (sysctl -n hw.ncpu)
+memory: 19,327,352,832 bytes = 18.0 GB total; 32% free (memory_pressure) = 6.2 GB that can be used
+load now: 33.69 1-min load average on 12 cores (uptime), so the machine is busy (cores busy 34 > 12)
+check: go vet ./... && go test ./panel/... ./internal/gateway/... ./cmd/clawdh-server/... ./internal/httpserver/... ./internal/ptyauth/... ./internal/usage/... && cd web && npm run build; 225.6 s real (httpserver tests 204.3 s of it), user+sys 267.2 s -> 2 cores used (1.18 rounded up), peak memory 339 MB (max RSS, largest process); exit 0; all packages ok, no failing test; web build ok (8.6 s); tracked files changed: none
+slots: 1 = min(by cores: free 1 / used 2 = 0, at least 1; by memory: 0.8 x 6.2 GB / 0.339 GB = 14); machine busy, so 1
+full proof (last recorded): GitHub Actions pipeline run 43662632088 (main, push, 2026-11-15 01:20:29Z to 01:24:41Z, about 4 min 12 s wall clock, jobs in parallel), conclusion success on all 19 jobs (deploy-panel skipped); source: gh run view 43662632088 (which is the source in run.txt)

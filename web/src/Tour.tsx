@@ -227,7 +227,7 @@ export const adminSteps: TourStep[] = [
     tab: "usage",
     target: "tab:Usage",
     title: "3 · Watch usage",
-    body: "One card per account: its real weekly window, and who ran it on which models. Green, amber and red only ever mean how full a window is.",
+    body: "One card per account: its real weekly window, and who ran it, each person’s bar split by model (red Fable / Mythos, blue Opus, teal Sonnet, grey Haiku). Green, amber and red only ever mean how full a window is.",
   },
   {
     tab: "quotas",

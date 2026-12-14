@@ -71,6 +71,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	s.cancelLogin(id) // an in-progress login for this account can't outlive it
+	s.cancelYearly(id) // so can a one-year sign-in
 	s.usage.Forget(id)
 
 	if _, err := s.manager.Remove(id); err != nil {

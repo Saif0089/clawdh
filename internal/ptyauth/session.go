@@ -34,6 +34,9 @@ const (
 	EventFailed EventType = "failed"
 	// EventTimeout means no login was observed within Config.Timeout.
 	EventTimeout EventType = "timeout"
+	// EventToken carries the one-year token `claude setup-token` made. It is
+	// for the caller's code only: Token is never marshalled.
+	EventToken EventType = "token"
 )
 
 // Event is one step of an in-progress login.
@@ -47,6 +50,11 @@ type Event struct {
 	Type    EventType `json:"type"`
 	URL     string    `json:"url"`
 	Message string    `json:"message"`
+	// Token is the one-year token of an EventToken. json:"-" keeps it out of
+	// every SSE frame and log line that marshals an Event.
+	Token string `json:"-"`
+	// EndsAt is when a sign-in ends (RFC 3339), for callers that report it.
+	EndsAt string `json:"endsAt,omitempty"`
 }
 
 // loginArgs is how clawdh asks `claude` to log in.
@@ -86,6 +94,9 @@ type Config struct {
 	// defaults to the user's home — never inherit clawdh's own working
 	// directory, which is "/" when launchd started it at login.
 	WorkingDir string
+	// TempParent is where StartSetupToken makes its throwaway config
+	// directory (os.TempDir() when empty). Tests point it at their own dir.
+	TempParent string
 }
 
 // homeDir is the default working directory for spawned claude
@@ -103,6 +114,11 @@ type Session struct {
 	events chan Event
 	pty    ptyio.Session
 	cancel context.CancelFunc
+
+	// splitEnter makes SubmitCode type the code, wait, then press Enter as a
+	// separate write: `claude setup-token` treats code+Enter in one write as
+	// a paste and ignores the Enter (measured 2026-12-14).
+	splitEnter bool
 
 	mu     sync.Mutex
 	closed bool
@@ -172,6 +188,16 @@ func (s *Session) SubmitCode(code string) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return fmt.Errorf("login session has already ended")
+	}
+	if s.splitEnter {
+		if _, err := s.pty.Write([]byte(code)); err != nil {
+			return fmt.Errorf("sending code to claude: %w", err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if _, err := s.pty.Write([]byte("\r")); err != nil {
+			return fmt.Errorf("sending code to claude: %w", err)
+		}
+		return nil
 	}
 	if _, err := s.pty.Write([]byte(code + "\r")); err != nil {
 		return fmt.Errorf("sending code to claude: %w", err)

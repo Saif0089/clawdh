@@ -1,0 +1,57 @@
+time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	cache_write	turns	dollars	note
+15:23	start	-	-	-	-	0	0	0	ok	0	0	0	0	0	0	1797243819
+15:23	facts	-	setup	haiku	medium	1	41338	2	ok	22	6228	344895	40439	11	0.0147	worktree + npm ci 17s
+15:28	facts	-	scout	haiku	medium	1	114078	4	ok	74	26193	2553228	107974	37	0.1109	board, gateway, panel, local page located
+15:33	facts	-	capacity	haiku	medium	1	56311	5	ok	18	11294	348122	49929	9	0.0191	slots 1, check 226s
+15:47	plan	-	plan	opus	xhigh	1	214308	19	ok	140	99756	7303718	211383	70	5.1475	16 cards, 7 units
+15:48	check	-	plan-check	sonnet	medium	1	61566	1	fix	24	6938	443924	59945	12	0.3536	11/16 ready
+15:51	plan	-	plan	opus	xhigh	2	239505	3	ok	164	116984	9765918	237842	81	6.1963	repaired T4 T7 T10 T13 T15
+15:53	build	U1	B-U1	sonnet	high	1	53966	2	ok	30	9635	546305	47931	15	0.3428	T1 T2 pass
+16:01	review	U1	review-U1	opus	xhigh	1	88501	8	ok	68	35277	1877435	82404	34	1.7405	MERGE; F1 F2 plan gaps for U3
+16:02	plan	-	plan	opus	xhigh	3	249610	1	ok	174	122644	10971461	248202	86	6.6335	F1 F2 into T7 T8
+16:09	plan	-	plan	opus	xhigh	4	259979	7	ok	182	128569	11721569	253467	89	6.9442	F4 into T8
+16:12	review	U1	review2-U1	opus	xhigh	1	78895	11	fix	60	27829	1435411	70621	30	1.4089	4 findings, mostly cross-unit
+16:15	check	U1	recheck-U1	haiku	high	1	82518	3	ok	48	25693	1077355	76745	24	0.0390	4 TRUE; F1 F2 F4 covered by T7 T8
+16:16	merge	U1	integrate-U1	haiku	medium	1	37928	1	ok	30	5818	444496	32217	15	0.0138	GREEN 4a3b9a5
+16:22	build	U2	B-U2	sonnet	high	1	94951	5	ok	70	28550	2046646	88671	35	0.8450	T3-T6 pass
+16:29	review	U2	review-U2	opus	xhigh	1	97580	7	fix	70	31990	2195421	90829	35	1.8058	F1 stale 4-week re-add replaces one-year; F2 timeout
+16:31	ruling	U2	plan	opus	xhigh	5	270136	1	ok	196	137144	13548959	266758	96	7.5875	T5a T6a fix cards
+16:35	review	U2	review2-U2	opus	xhigh	1	95387	6	fix	64	31423	1823435	88699	32	1.7030	5 findings
+16:38	check	U2	recheck-U2	haiku	high	1	99669	4	ok	66	32776	1898160	94062	33	0.0542	F1-F5 TRUE, no cards
+16:41	ruling	U2	plan	opus	xhigh	6	287937	2	ok	212	148535	15483419	284381	103	8.3433	T4a T4b T4c T5b T5c
+16:46	fix	U2	fix-U2	sonnet	high	2	91331	5	ok	78	26204	2386641	84277	39	0.8380	7 fix cards
+16:49	merge	U2	integrate-U2	haiku	medium	1	47978	2	ok	28	7856	504213	42500	14	0.0175	GREEN da80662
+16:55	build	U3	B-U3	opus	high	1	116052	7	ok	84	37171	3232074	109618	42	2.2671	T7-T9 pass, real token PASS
+17:06	review	U3	review-U3	opus	xhigh	1	125762	11	fix	92	42734	3469142	119408	46	2.5041	F1 stale round undoes switch
+17:16	review	U3	review2-U3	opus	xhigh	1	129260	10	fix	86	47300	3127521	122529	43	2.5521	F1 concurrent refused msgs, F2 ended forever
+17:22	check	U3	recheck-U3	haiku	high	1	113388	6	ok	66	44646	2089850	107410	33	0.1129	C1-C6 TRUE
+17:25	ruling	U3	plan	opus	xhigh	7	310995	3	ok	228	162973	17542339	307711	110	9.2305	T7a T8a T8b T8c T6b
+17:55	fix	U3	fix-U3	opus	high	2	107649	29	ok	106	33055	3777131	100131	52	2.2180	5 fix cards
+17:59	merge	U3	integrate-U3	haiku	medium	1	40126	3	ok	24	5580	360932	34656	12	0.0133	GREEN 1ab8859
+18:05	build	U4	B-U4	sonnet	high	1	79020	5	ok	46	21668	1217267	77103	23	0.6469	T10 T11 pass
+18:10	review	U4	review-U4	opus	high	1	77786	5	ok	46	21892	1129323	71325	23	1.2345	MERGE, 5 low notes
+18:14	merge	U4	integrate-U4	haiku	medium	1	39274	3	ok	28	6699	427690	33480	14	0.0143	GREEN fad919d
+18:18	build	U5	B-U5	sonnet	high	1	81604	4	ok	42	17819	1120347	75181	21	0.5910	T12 pass
+18:26	review	U5	review-U5	opus	high	1	73072	7	fix	44	16014	1043749	67115	22	1.0661	delete leaves attempt; cancel during hand-over
+18:27	check	U5	recheck-U5	haiku	high	1	49867	1	ok	24	8848	415649	44441	12	0.0175	F1 TRUE
+18:31	fix	U5	fix-U5	sonnet	high	2	43964	4	ok	24	4447	397971	38229	12	0.2372	delete cancels yearly
+18:40	merge	U5	integrate-U5	haiku	medium	1	38627	5	ok	26	6591	392813	32893	13	0.0138	GREEN 0c3526b
+19:01	build	U6	B-U6	sonnet	high	1	111762	20	ok	98	26089	3703505	104672	49	1.0501	T13 T14 pass; 4 webkit fails (2 pre-existing)
+19:22	review	U6	review-U6	opus	high	1	80831	21	fix	62	20922	1619218	74369	31	1.3375	no year; reopen; double submit; webkit fails pre-existing
+19:24	check	U6	recheck-U6	haiku	high	1	58474	2	ok	32	16023	609587	52940	16	0.0247	3 TRUE
+19:43	fix	U6	fix-U6	sonnet	high	2	60932	19	ok	38	11655	779352	54668	18	0.4132	3 fixed; full suite not run
+20:01	fix	U6	fix-U6	sonnet	high	3	67610	4	ok	50	14411	1092709	61717	23	0.5003	round 2: year beyond 180 d
+20:12	merge	U6	integrate-U6	haiku	medium	1	38179	3	ok	34	6553	522140	32435	17	0.0150	GREEN a102e3d
+20:16	build	U7	B-U7	sonnet	high	1	72697	4	ok	38	16673	877472	66962	18	0.5224	T15 pass 4/4
+20:21	review	U7	review-U7	opus	high	1	78977	4	fix	54	20738	1411476	72389	27	1.2764	stale readout; keyboard/tiny slices; rounding
+20:22	check	U7	recheck-U7	haiku	high	1	60366	1	ok	26	13427	537604	55226	13	0.0231	3 TRUE
+20:32	fix	U7	fix-U7	sonnet	high	2	66782	9	ok	32	17710	743718	60121	16	0.4920	3 fixed, 14/14
+20:34	merge	U7	integrate-U7	haiku	medium	1	38725	1	ok	24	6951	353058	33187	12	0.0136	GREEN 247df4f
+20:53	proof	-	proof-read	haiku	medium	1	60413	4	ok	38	15071	809718	54963	19	0.0266	1 new webkit fail :852; ptyio flake
+20:56	replan	-	plan	opus	xhigh	8	330189	3	ok	252	172607	20742599	632059	121	12.6581	repair-1 card; ptyio limit
+21:46	final	-	final	opus	high	1	112963	52	ok	88	23995	3019184	106411	42	1.9354	10/11 met; 10 findings; deploy order; panel year
+22:05	check	-	recheck-final	haiku	high	1	92016	19	ok	76	34132	2116386	82643	38	0.0548	panel year TRUE; old panel 404 not 405; order TRUE
+22:52	build	repair-1	B-repair-1	opus	high	1	76085	46	ok	80	16946	2005845	66505	39	1.2724	A teardown fix (not reproduced locally); B panel year
+23:02	review	repair-1	review-repair-1	opus	high	1	49872	10	ok	38	9642	687045	43530	19	0.6786	MERGE
+23:04	merge	repair-1	integrate-repair-1	haiku	medium	1	38973	1	ok	24	6508	361465	33446	12	0.0136	GREEN 628a571
+23:17	proof	-	fullproof2	-	-	1	0	21	ok	0	0	0	0	0	0.0000	all green except 4 base webkit

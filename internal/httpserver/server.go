@@ -63,6 +63,7 @@ type Server struct {
 
 	mu     sync.Mutex
 	logins map[string]*loginBroadcast // accountID -> in-progress/last login, if any
+	yearly map[string]*loginBroadcast // accountID -> in-progress/last one-year sign-in, if any
 	// startMu serialises login starts, which span a subprocess spawn
 	// and so can't be done under mu.
 	startMu sync.Mutex
@@ -80,6 +81,7 @@ func New(manager *accounts.Manager, syncer *shellrc.Syncer, claudeBinary string)
 		usage:          svc,
 		launchTerminal: termlauncher.Launch,
 		logins:         map[string]*loginBroadcast{},
+		yearly:         map[string]*loginBroadcast{},
 		restart:        make(chan struct{}),
 	}
 }

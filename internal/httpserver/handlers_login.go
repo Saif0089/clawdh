@@ -219,10 +219,14 @@ func (s *Server) cancelLogin(id string) {
 // doesn't leave orphaned `claude` processes behind.
 func (s *Server) stopAllLogins() {
 	s.mu.Lock()
-	pending := make([]*loginBroadcast, 0, len(s.logins))
+	pending := make([]*loginBroadcast, 0, len(s.logins)+len(s.yearly))
 	for id, b := range s.logins {
 		pending = append(pending, b)
 		delete(s.logins, id)
+	}
+	for id, b := range s.yearly {
+		pending = append(pending, b)
+		delete(s.yearly, id)
 	}
 	s.mu.Unlock()
 	for _, b := range pending {
