@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -442,5 +443,44 @@ func TestYearlyProbeResultIsDroppedWhenTheLoginChangedMeanwhile(t *testing.T) {
 	}
 	if u.knownEnded(acct) || u.knownEnded(currentAccount(t, u, b)) {
 		t.Fatal("a dropped probe marked the account as ended")
+	}
+}
+
+func TestYearlyInFlightRefusalsAllGetTheOneYearText(t *testing.T) {
+	u, b, db, s := newTestUpstream(t)
+	storeAccountCredential(t, u, b, sealedYearly(t, s, "sk-ant-oat01-y", "org-1", time.Now()))
+	token := resolveToken(t, u)
+	if _, err := u.Renew("acct1", token); !errors.Is(err, gateway.ErrTokenRefused) {
+		t.Fatalf("first refusal: err = %v, want ErrTokenRefused", err)
+	}
+	if cachedManager(u, "acct1") != nil {
+		t.Fatal("the refused token's manager was kept")
+	}
+	// A second request that was in flight with the same token is refused too.
+	if _, err := u.Renew("acct1", token); !errors.Is(err, gateway.ErrTokenRefused) {
+		t.Fatalf("second in-flight refusal: err = %v, want ErrTokenRefused", err)
+	}
+	if err := u.flush(); err != nil {
+		t.Fatal(err)
+	}
+	db.mu.Lock()
+	note := db.notes["acct1"]
+	db.mu.Unlock()
+	if note != yearlyRefusedNote {
+		t.Fatalf("note = %q, want the one-year refusal note", note)
+	}
+	// A newer one-year token stored meanwhile is what a third one gets.
+	storeAccountCredential(t, u, b, sealedYearly(t, s, "sk-ant-oat01-y2", "org-1", time.Now()))
+	got, err := u.Renew("acct1", token)
+	if err != nil || got != "sk-ant-oat01-y2" {
+		t.Fatalf("with a newer one-year token stored, Renew = %q, %v; want it", got, err)
+	}
+}
+
+func TestYearlyRenewOfAFourWeekLoginWithNoManagerIsUnchanged(t *testing.T) {
+	u, _, _, _ := newTestUpstream(t)
+	_, err := u.Renew("acct1", "at-1")
+	if err == nil || err.Error() != "no login is open for account acct1" {
+		t.Fatalf("err = %v, want today's \"no login is open for account acct1\"", err)
 	}
 }

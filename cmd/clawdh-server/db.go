@@ -288,7 +288,19 @@ func (u *dbUpstream) Renew(accountID, bad string) (string, error) {
 	m := u.managers[accountID]
 	u.mu.Unlock()
 	if m == nil {
-		return "", fmt.Errorf("no login is open for account %s", accountID)
+		// A one-year account's manager is dropped by the first of several
+		// requests refused at once. The others are answered from the stored
+		// token as well, so they get the one-year message too (or a newer
+		// one-year token put on meanwhile), not "no login is open".
+		d := u.current()
+		cur, ok := d.Account(accountID)
+		if !ok || !u.isYearly(*cur) {
+			return "", fmt.Errorf("no login is open for account %s", accountID)
+		}
+		var err error
+		if m, err = u.managerFor(*cur); err != nil {
+			return "", err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
