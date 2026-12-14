@@ -205,7 +205,7 @@ test.beforeEach(async ({ page }) => {
   });
   page.on("console", (msg) => {
     if (msg.type() === "error") {
-      throw new Error(`console error: ${msg.text()}`);
+      throw new Error(`console error: ${msg.text()} (${msg.location().url || "no url"})`);
     }
   });
 });
@@ -702,6 +702,7 @@ test("gives an account a one-year sign-in without ever showing the token", async
     expect(attach.body.organizationId).toBe("org-1");
     expect(await page.content()).not.toContain("sk-ant-oat01");
   } finally {
+    await page.goto("about:blank"); // the page stops asking before its account goes
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
@@ -725,6 +726,7 @@ test("cancelling a one-year sign-in closes the dialog and stops it", async ({ pa
     await expect.poll(async () => (await fetch(`${baseURL}/api/accounts/${account.id}/yearly/events`)).status).toBe(404);
     expect(fake.seen.find((r) => r.url === "/api/v1/accounts/yearly")).toBeUndefined();
   } finally {
+    await page.goto("about:blank"); // the page stops asking before its account goes
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
@@ -743,6 +745,7 @@ test("an unenrolled machine is told how to join before a one-year sign-in", asyn
     await expect.poll(() => alerted).toContain("isn't connected to a panel");
     await expect(page.locator("#yearly-dialog")).toBeHidden();
   } finally {
+    await page.goto("about:blank"); // the page stops asking before its account goes
     await deleteAccount(account.id);
   }
 });
@@ -772,6 +775,7 @@ test("a one-year account can take a four-week sign-in back", async ({ page }) =>
     await expect(page.locator("#share-note")).toContainText("one-year sign-in");
     await expect(page.locator("#share-go")).toBeEnabled();
   } finally {
+    await page.goto("about:blank"); // the page stops asking before its account goes
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
@@ -843,6 +847,7 @@ test("one-year sign-in dialog reopened after the code was sent shows only the al
     expect(fake.seen.filter((r) => r.url === "/api/v1/accounts/yearly")).toHaveLength(1);
   } finally {
     release();
+    await page.goto("about:blank"); // the page stops asking before its account goes
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
@@ -880,6 +885,7 @@ test("one-year sign-in code button is disabled while the code is being sent", as
     expect(posts).toBe(1);
   } finally {
     release();
+    await page.goto("about:blank"); // the page stops asking before its account goes
     unenrol();
     await deleteAccount(account.id);
     fake.srv.close();
