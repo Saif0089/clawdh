@@ -241,3 +241,75 @@ func TestIsLoginExpiredIgnoresOtherErrors(t *testing.T) {
 		t.Error("only the token service's own invalid_grant reply counts as an expiry")
 	}
 }
+
+// A one-year token (from `claude setup-token`) has no refresh token. The
+// manager serves it while it is valid and never calls the token service.
+func yearlyTokenService(t *testing.T) (hits *int, cleanup func()) {
+	t.Helper()
+	n := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	old := testTokenEndpoint
+	testTokenEndpoint = ts.URL
+	return &n, func() { testTokenEndpoint = old; ts.Close() }
+}
+
+func TestYearlyTokenIsServedWithoutTheTokenService(t *testing.T) {
+	hits, done := yearlyTokenService(t)
+	defer done()
+	called := false
+	m := NewManager("sk-ant-oat01-x", "", time.Now().Add(365*24*time.Hour), func(Credential) { called = true })
+	tok, err := m.Token(context.Background())
+	if err != nil || tok != "sk-ant-oat01-x" {
+		t.Fatalf("Token = %q, %v; want the one-year token", tok, err)
+	}
+	if called || *hits != 0 {
+		t.Errorf("onRefresh called %v, token service hit %d times; want neither", called, *hits)
+	}
+}
+
+func TestYearlyTokenPastItsYearSaysItEnded(t *testing.T) {
+	hits, done := yearlyTokenService(t)
+	defer done()
+	m := NewManager("sk-ant-oat01-x", "", time.Now().Add(-time.Minute), nil)
+	_, err := m.Token(context.Background())
+	if !errors.Is(err, ErrNoRefreshToken) {
+		t.Errorf("err = %v; want ErrNoRefreshToken", err)
+	}
+	if *hits != 0 {
+		t.Errorf("token service hit %d times; want 0", *hits)
+	}
+}
+
+func TestYearlyTokenRefusedOnRenewIsNotRefreshed(t *testing.T) {
+	hits, done := yearlyTokenService(t)
+	defer done()
+	m := NewManager("sk-ant-oat01-x", "", time.Now().Add(365*24*time.Hour), nil)
+	_, err := m.Renew(context.Background(), "sk-ant-oat01-x")
+	if !errors.Is(err, ErrTokenRefused) {
+		t.Errorf("err = %v; want ErrTokenRefused", err)
+	}
+	if *hits != 0 {
+		t.Errorf("token service hit %d times; want 0", *hits)
+	}
+}
+
+// A four-week manager whose store now holds the one-year credential (the
+// panel swapped the login kind) adopts it on Renew instead of refreshing.
+func TestYearlyTokenStoredIsAdoptedOnRenew(t *testing.T) {
+	hits, done := yearlyTokenService(t)
+	defer done()
+	m := NewManager("at-1", "rt-1", time.Now().Add(8*time.Hour), nil)
+	m.Reload(func() (Credential, bool) {
+		return Credential{AccessToken: "sk-ant-oat01-y", ExpiresAt: time.Now().Add(365 * 24 * time.Hour)}, true
+	})
+	tok, err := m.Renew(context.Background(), "at-1")
+	if err != nil || tok != "sk-ant-oat01-y" {
+		t.Errorf("Renew = %q, %v; want the one-year token", tok, err)
+	}
+	if *hits != 0 {
+		t.Errorf("token service hit %d times; want 0", *hits)
+	}
+}

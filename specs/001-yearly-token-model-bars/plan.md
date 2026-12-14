@@ -44,7 +44,7 @@ Slots: 1, so steps run in this order; U7 and U4 have no needs and can move earli
 |---|---|---|---|---|---|---|---|
 | U1 gateway core | T1 T2 | Sonnet · high | internal/gateway/refresh.go, refresh_test.go, probe.go (new), probe_test.go (new) | - | U4 U7 | yes | 30 min |
 | U2 panel yearly | T3 T4 T5 T6 | Sonnet · high | panel/yearly.go (new), panel/yearly_test.go (new), panel/server.go, panel/handlers.go, panel/loginend.go, panel/notices.go, panel/client.go | U1 | U4 U7 | yes | 45 min |
-| U3 gateway server | T7 T8 T9 | Opus · high | cmd/clawdh-server/db.go, dbwriter.go, usagepoll.go, db_test.go, yearly_test.go (new), yearly_real_test.go (new) | U1 U2 | U4 U5 U7 | yes | 45 min |
+| U3 gateway server | T7 T8 T9 | Opus · high | cmd/clawdh-server/db.go, dbwriter.go, usagepoll.go, db_test.go, yearly_test.go (new), yearly_real_test.go (new); internal/gateway/gateway.go, gateway_test.go, probe.go, probe_test.go | U1 U2 | U4 U5 U7 | yes | 45 min |
 | U4 capture | T10 T11 | Sonnet · high | internal/ptyauth/session.go, setuptoken.go (new), setuptoken_test.go (new), realclaude_test.go, testdata/fakeclaude/main.go at the repo root, internal/accounts/discover.go, internal/accounts/organization_test.go (new) | - | U1 U2 U3 U7 | no | 40 min |
 | U5 local endpoints | T12 | Sonnet · high | internal/httpserver/handlers_yearly.go (new), handlers_yearly_test.go (new), router.go, server.go, handlers_login.go (stopAllLogins only) | U2 U4 | U3 U7 | no | 40 min |
 | U6 local page | T13 T14 | Sonnet · high | internal/httpserver/webui/static/app.js, index.html, test/browser/ui.spec.js | U2 U5 | U3 U7 | no | 45 min |
@@ -58,7 +58,7 @@ keep its cached manager exactly as today (T7); (3) the user approves in the wron
 is another account's (T4); (4) the token is read off the screen half-printed (T10); (5) a one-year account at
 its weekly limit (probe gets 429 with the reading) or with a revoked token (401) (T2, T8).
 
-- [ ] T1 A token with no refresh token is served and never refreshed   [routine]   [Sonnet · high]
+- [x] T1 A token with no refresh token is served and never refreshed   [routine]   [Sonnet · high]
   Files: internal/gateway/refresh.go (new vars; tokenManager.get; Manager.Renew), refresh_test.go
   Change: add `var ErrNoRefreshToken = errors.New("this login has no refresh token, so it cannot be renewed: only a new one replaces it")`
   and `var ErrTokenRefused = errors.New("Anthropic refused the token")`. In get(), after the existing reload block and
@@ -73,7 +73,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestYearlyTokenStoredIsAdoptedOnRenew (four-week manager at-1/rt-1/+8h, Reload returns the yearly credential: Renew(ctx,"at-1") == the yearly token).
   Check: `go test -count=1 ./internal/gateway/` -> ok (all old tests still pass unchanged)
 
-- [ ] T2 Probe: one 1-token request that reads the week and the organization   [routine]   [Sonnet · high]
+- [x] T2 Probe: one 1-token request that reads the week and the organization   [routine]   [Sonnet · high]
   Files: internal/gateway/probe.go (new), probe_test.go (new)
   Change: `const ProbeModel = "claude-haiku-5-5"`; `type ProbeResult struct { Status int; Windows Windows; HasWindows bool; OrganizationID string }`;
   `func Probe(ctx context.Context, httpc *http.Client, token string) (ProbeResult, error)` (nil httpc = a 30 s client using
@@ -160,11 +160,16 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   TestYearlyTokenTakesOverFromACachedFourWeekLogin (Resolve(testMemberKey) gives at-1; store the yearly credential "sk-ant-oat01-y"/"org-1"; Resolve gives "sk-ant-oat01-y";
   then u.storeCredential("acct1", gateway.Credential{at-2, rt-2, now+8h}) and the stored credential's panel.LoginKind is still "yearly");
   TestYearlySupportLeavesARotatedFourWeekLoginsManagerAlone (store sealedLogin(at-2, rt-2, +9h): Resolve still gives at-1 and u.managers["acct1"] is the same pointer as before);
-  TestYearlySwitchBackToAFourWeekLoginTakesOver (yearly stored and served, then sealedLogin(at-3, rt-3, +8h) stored: Resolve gives at-3).
+  TestYearlySwitchBackToAFourWeekLoginTakesOver (yearly stored and served, then sealedLogin(at-3, rt-3, +8h) stored: Resolve gives at-3);
+  TestYearlyNewerOneYearTokenReplacesTheServedOne (the token manager alone never adopts a stored token with no refresh token, so this is managerFor's job:
+  store y1 = s.Seal(panel.YearlyCredential("sk-ant-oat01-y1","org-1", now.Add(-365*24*time.Hour + 5*time.Minute))), i.e. in its last 10 minutes; Resolve gives y1;
+  then store y2 = YearlyCredential("sk-ant-oat01-y2","org-1", now); Resolve gives "sk-ant-oat01-y2", u.managers["acct1"] is a new pointer, and after u.flush() fakeDB.notes has no entry for acct1).
   Check: `go test -count=1 ./cmd/clawdh-server/` -> ok (every existing db_test still passes)
 
 - [ ] T8 The poller probes a one-year account when idle, never the usage endpoint   [hard]   [Opus · high]
-  Files: cmd/clawdh-server/usagepoll.go (pollUsageOnce; new probeYearly), db.go (RecordWindows, markEnded, new helpers, newUpstream), dbwriter.go (notes, loginNote), db_test.go (fakeDB.RecordWindows records its calls), yearly_test.go
+  Files: cmd/clawdh-server/usagepoll.go (pollUsageOnce; new probeYearly), db.go (RecordWindows, markEnded, new helpers, newUpstream), dbwriter.go (notes, loginNote), db_test.go (fakeDB.RecordWindows records its calls), yearly_test.go;
+  internal/gateway/gateway.go (loginMessage at :300 and two new message constants beside expiredMessage), internal/gateway/gateway_test.go,
+  internal/gateway/probe.go (the status switch at :58 and the body read at :54), internal/gateway/probe_test.go (U1 is merged, so U3 owns these now)
   Change: dbUpstream fields `probe func(ctx context.Context, token string) (gateway.ProbeResult, error)` (newUpstream default: gateway.Probe(ctx, nil, token)),
   `readMu sync.Mutex`, `lastReading map[string]time.Time`, `probed map[string]bool`. RecordWindows also notes lastReading[id] = now (under readMu, not u.mu).
   `func (u *dbUpstream) isYearly(acct panel.Account) bool`; `func (u *dbUpstream) readingDue(accountID string, now time.Time) bool` = !probed[id] || now-lastReading[id] >= usagePollEvery;
@@ -176,11 +181,32 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   ErrNoRefreshToken -> markEndedWith(acct, err, yearlyEndedNote); other -> log "usage: probing <name>: <err>". The four-week path below is untouched.
   dbwriter.go: `yearlyRefusedNote = "Anthropic refused this account's one-year token — it may have been revoked; make a new one-year sign-in for it from a clawdh page"`,
   `yearlyEndedNote = "this account's one-year token reached the end of its year — make a new one-year sign-in for it from a clawdh page"`; loginNote checks ErrTokenRefused then ErrNoRefreshToken before its current two cases.
+  What members are told (internal/gateway/gateway.go; used at :146 after a failed Renew and at :260 after a failed Resolve): add
+  `const yearlyEndedMessage = "This account's one-year sign-in has reached the end of its year. Whoever looks after the account needs to make a new one-year sign-in for it from the account's card on a clawdh page."` and
+  `const yearlyRefusedMessage = "Anthropic refused this account's one-year sign-in — it may have been revoked. Whoever looks after the account needs to make a new one-year sign-in for it from the account's card on a clawdh page."`;
+  loginMessage returns yearlyRefusedMessage when errors.Is(err, ErrTokenRefused), else yearlyEndedMessage when errors.Is(err, ErrNoRefreshToken), else exactly today's two cases.
+  Only Anthropic's own refusal counts as "refused" (probe.go): Probe reads the body (still at most 64 KiB) and decodes
+  `struct{ Type string `json:"type"`; Error struct{ Type string `json:"type"` } `json:"error"` }`; it returns ErrTokenRefused only for
+  status 401 with Type "error" and Error.Type "authentication_error", or status 403 with Type "error" and Error.Type "permission_error"
+  (wrapped as `fmt.Errorf("%w (HTTP %d %s)", ErrTokenRefused, status, errorType)`). Every other non-2xx reply (an HTML or empty 401/403 from an edge or Cloudflare,
+  any other error type, a body that is not JSON) without windows is the transient `fmt.Errorf("the probe got HTTP %d", status)`; with windows it stays nil as now.
+  A transient error is only logged by the poller: no note, not knownEnded, no lastReading/probed change, so the next round probes again; members are served as before.
+  Error text never includes the body or the token.
   Test first (usage client = usage.Client{Endpoint: a server that fails the test if hit}):
   TestYearlyAccountIsProbedOnlyWhenIdle (round 1 probes once and writes models len 0 not nil; a traffic RecordWindows then a round: no probe; lastReading set 5 min back: probes again);
   TestYearlyAccountNeverAsksTheUsageEndpoint; TestYearlyRevokedTokenIsNotedAndNotProbedAgain (probe returns ErrTokenRefused: note == yearlyRefusedNote, knownEnded, next round no probe);
-  TestYearlyRenewFailureNoteIsNotACollision (loginNote(ErrTokenRefused-wrapped) == yearlyRefusedNote; a RefreshError still maps as before).
-  Check: `go test -count=1 ./cmd/clawdh-server/` -> ok
+  TestYearlyRenewFailureNoteIsNotACollision (loginNote(ErrTokenRefused-wrapped) == yearlyRefusedNote; a RefreshError still maps as before);
+  internal/gateway/gateway_test.go TestYearlyMemberMessageNamesTheOneYearSignIn, built like TestGatewayNamesAnExpiredLogin (:429, failingUpstream, 502 body checked):
+  fmt.Errorf("refreshing the shared login for Darryl: %w", ErrNoRefreshToken) -> yearlyEndedMessage; fmt.Errorf("%w: a one-year token cannot be renewed", ErrTokenRefused) -> yearlyRefusedMessage;
+  neither body contains "another machine". TestGatewayNamesAnExpiredLogin stays unchanged and passing.
+  internal/gateway/probe_test.go: TestProbeRefusedTokenIsErrTokenRefused keeps its assertion, but its fake now answers as Anthropic does, with content-type application/json:
+  401 `{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}` and 403 `{"type":"error","error":{"type":"permission_error","message":"not allowed"}}`
+  (the rule was narrowed by ruling; nothing is loosened). New TestProbeEdgeReplyIsNotARefusal, table, each must return an error that is NOT ErrTokenRefused:
+  403 text/html `<html><body><h1>403 Forbidden</h1>cloudflare</body></html>`; 401 with an empty body; 403 JSON with error.type "rate_limit_error"; 401 `{"type":"error","error":{"type":"permission_error"}}` (type/status mismatch).
+  cmd/clawdh-server/yearly_test.go: TestYearlyEdge403KeepsTheAccountWatched: u.probe = gateway.Probe with an *http.Client whose Transport is a small RoundTripper that sends every
+  request to an httptest server answering the HTML 403 above; two pollUsageOnce rounds: the fake is hit twice, after u.flush() fakeDB.notes has no entry for acct1,
+  u.knownEnded(acct) is false, and Resolve(testMemberKey) still gives the stored one-year token.
+  Check: `go test -count=1 ./cmd/clawdh-server/ ./internal/gateway/` -> ok, ok
 
 - [ ] T9 Real-token proof through the gateway code   [routine]   [Opus · high]
   Files: cmd/clawdh-server/yearly_real_test.go (new)
@@ -300,6 +326,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
 ## Later
 - Per-model weekly bars for a one-year account (the usage-scopes header keys are opaque ids; the usage endpoint refuses the token).
 - Adding a brand-new account to the panel with a one-year token (today it must already be on the panel).
+- Review F3 (U1): if the token service ever answered a four-week refresh with no refresh_token, the next Renew would say "a one-year token cannot be renewed" and the panel note would call it a revoked one-year token. Hypothetical (the service always rotates it); not handled in this run.
 - `clawdh-server diagnose` naming a one-year token as such instead of trying its (missing) refresh token.
 - A CLI path (`clawdh panel ...`) for the one-year sign-in; the page is the way in for now.
 - Going live: panel deploy, gateway side-by-side handover, client release, then darryl-epstein's token; delete /tmp/clawdh-yt after check 3.

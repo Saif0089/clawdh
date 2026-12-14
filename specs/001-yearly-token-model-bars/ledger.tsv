@@ -6,3 +6,9 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 15:47	plan	-	plan	opus	xhigh	1	214308	19	ok	140	99756	7303718	211383	70	5.1475	16 cards, 7 units
 15:48	check	-	plan-check	sonnet	medium	1	61566	1	fix	24	6938	443924	59945	12	0.3536	11/16 ready
 15:51	plan	-	plan	opus	xhigh	2	239505	3	ok	164	116984	9765918	237842	81	6.1963	repaired T4 T7 T10 T13 T15
+15:53	build	U1	B-U1	sonnet	high	1	53966	2	ok	30	9635	546305	47931	15	0.3428	T1 T2 pass
+16:01	review	U1	review-U1	opus	xhigh	1	88501	8	ok	68	35277	1877435	82404	34	1.7405	MERGE; F1 F2 plan gaps for U3
+16:02	plan	-	plan	opus	xhigh	3	249610	1	ok	174	122644	10971461	248202	86	6.6335	F1 F2 into T7 T8
+16:09	plan	-	plan	opus	xhigh	4	259979	7	ok	182	128569	11721569	253467	89	6.9442	F4 into T8
+16:12	review	U1	review2-U1	opus	xhigh	1	78895	11	fix	60	27829	1435411	70621	30	1.4089	4 findings, mostly cross-unit
+16:15	check	U1	recheck-U1	haiku	high	1	82518	3	ok	48	25693	1077355	76745	24	0.0390	4 TRUE; F1 F2 F4 covered by T7 T8

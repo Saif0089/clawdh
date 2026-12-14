@@ -20,6 +20,13 @@ import (
 
 var testTokenEndpoint string // set only by tests
 
+// A one-year sign-in (`claude setup-token`) is a bare access token with no
+// refresh token: it is served until its year ends and can only be replaced.
+var (
+	ErrNoRefreshToken = errors.New("this login has no refresh token, so it cannot be renewed: only a new one replaces it")
+	ErrTokenRefused   = errors.New("Anthropic refused the token")
+)
+
 const (
 	tokenEndpoint = "https://platform.claude.com/v1/oauth/token"
 	// claudeCodeClientID is Claude Code's public OAuth client id (from the
@@ -208,6 +215,9 @@ func (m *Manager) Renew(ctx context.Context, bad string) (string, error) {
 			return m.cred.AccessToken, nil
 		}
 	}
+	if m.cred.RefreshToken == "" {
+		return "", fmt.Errorf("%w: a one-year token cannot be renewed", ErrTokenRefused)
+	}
 	fresh, err := refresh(ctx, m.httpc, m.cred.RefreshToken)
 	if err != nil {
 		return "", err
@@ -234,6 +244,12 @@ func (m *tokenManager) get(ctx context.Context) (string, error) {
 				return m.cred.AccessToken, nil
 			}
 		}
+	}
+	if m.cred.RefreshToken == "" {
+		if m.cred.AccessToken != "" && m.now().Before(m.cred.ExpiresAt) {
+			return m.cred.AccessToken, nil
+		}
+		return "", ErrNoRefreshToken
 	}
 	fresh, err := refresh(ctx, m.httpc, m.cred.RefreshToken)
 	if err != nil {
