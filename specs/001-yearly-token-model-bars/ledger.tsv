@@ -53,3 +53,4 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 22:05	check	-	recheck-final	haiku	high	1	92016	19	ok	76	34132	2116386	82643	38	0.0548	panel year TRUE; old panel 404 not 405; order TRUE
 22:52	build	repair-1	B-repair-1	opus	high	1	76085	46	ok	80	16946	2005845	66505	39	1.2724	A teardown fix (not reproduced locally); B panel year
 23:02	review	repair-1	review-repair-1	opus	high	1	49872	10	ok	38	9642	687045	43530	19	0.6786	MERGE
+23:04	merge	repair-1	integrate-repair-1	haiku	medium	1	38973	1	ok	24	6508	361465	33446	12	0.0136	GREEN 628a571
