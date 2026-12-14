@@ -212,7 +212,7 @@ func (s *Server) checkinWindows(ctx context.Context, personID string, d Data) []
 		}
 		out = append(out, ShareWindow{
 			Slug: slugs[acct.ID], Email: acct.Email,
-			SevenD: w.SevenD, SevenDReset: w.SevenDReset, LoginEndsAt: loginEndOrZero(s, *acct),
+			SevenD: w.SevenD, SevenDReset: w.SevenDReset, LoginEndsAt: loginEndOrZero(s, *acct), LoginKind: s.loginKind(*acct),
 			Models: w.Models, People: people, Unaccounted: week.Unaccounted, WeekBasis: week.Basis,
 			UpdatedAt: w.UpdatedAt,
 		})

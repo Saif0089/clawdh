@@ -31,6 +31,8 @@ type accountView struct {
 	// card says it, so an ending is seen weeks ahead rather than on the day.
 	// Absent when the credential carries no date.
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" for a one-year sign-in, "" for the four-week one.
+	LoginKind string `json:"loginKind,omitempty"`
 	// Shared is everyone with gateway access to this account right now — many
 	// people can share one login, so this is a list, not one holder.
 	Shared []shareView `json:"shared,omitempty"`
@@ -276,7 +278,15 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 			// been refreshing the login) changes nothing for a login that has ended
 			// and would overwrite the live one with a stale one for a login that has
 			// not.
-			if held, ok := s.loginEnd(*a); ok {
+			// A one-year sign-in is replaced by any four-week one that has not
+			// already ended: its own end is a year off, so "newer" means nothing.
+			wasYearly := s.loginKind(*a) == LoginKindYearly
+			if wasYearly {
+				if incoming, ok := loginEndOf(raw); ok && !incoming.After(now) {
+					problem = 409
+					return errors.New("That sign-in has already ended, so it cannot replace " + a.Name + "'s one-year sign-in. Sign in to the account again on this machine first, then add it.")
+				}
+			} else if held, ok := s.loginEnd(*a); ok {
 				if incoming, ok := loginEndOf(raw); ok && !incoming.After(held) {
 					problem = 409
 					return errors.New(sameSignInProblem(a.Name, held, now))
@@ -293,7 +303,11 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request, dev De
 				a.AddedBy = dev.PersonID
 			}
 			out.Refreshed = true
-			d.Log(now, who, "refreshed the login for "+a.Name+" from "+dev.Name)
+			if wasYearly {
+				d.Log(now, who, "replaced the one-year sign-in on "+a.Name+" with a four-week one from "+dev.Name)
+			} else {
+				d.Log(now, who, "refreshed the login for "+a.Name+" from "+dev.Name)
+			}
 		}
 		out.AccountID, out.Name = a.ID, a.Name
 		// Access to their own login. Kept if they already have it, so re-adding

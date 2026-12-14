@@ -202,6 +202,9 @@ type ShareWindow struct {
 	// extends it, so the page says so ahead of time and the refresh dialog
 	// compares it with the sign-in on this machine.
 	LoginEndsAt time.Time `json:"loginEndsAt,omitzero"`
+	// LoginKind is "yearly" when the sign-in behind this account is a one-year
+	// token, "" for the ordinary four-week sign-in.
+	LoginKind string `json:"loginKind,omitempty"`
 	// Models are the per-model weekly allowances — the "This week, Fable" bar
 	// that /usage shows beside the weekly total. See ModelWindow.
 	Models []ModelWindow `json:"models,omitempty"`

@@ -103,6 +103,19 @@ func loginEndWarning(left time.Duration) string {
 	return ""
 }
 
+// yearlyLoginEndWarning is loginEndWarning for a one-year sign-in, whose fix is
+// a new token from the account's card rather than a new browser sign-in.
+func yearlyLoginEndWarning(left time.Duration) string {
+	const fix = "A one-year sign-in ends a year after it is made: make a new one from the account's card on a clawdh page."
+	switch {
+	case left <= 0:
+		return "Its login ended " + inWords(left) + " ago. " + fix
+	case left <= loginWarnWithin:
+		return "Its login ends in " + inWords(left) + ". " + fix
+	}
+	return ""
+}
+
 // applyLoginEnds puts each account's login end on the board: always as a date,
 // and as a warning when it is close. A login already
 // past its end replaces the first-party guess a failed refresh leaves behind,
@@ -115,8 +128,13 @@ func (s *Server) applyLoginEnds(d Data, accounts []accountView) {
 	now := s.now()
 	for _, a := range d.Accounts {
 		i, shown := byID[a.ID]
+		if !shown {
+			continue
+		}
+		kind := s.loginKind(a)
+		accounts[i].LoginKind = kind
 		end, ok := s.loginEnd(a)
-		if !shown || !ok {
+		if !ok {
 			continue
 		}
 		accounts[i].LoginEndsAt = end
@@ -124,7 +142,11 @@ func (s *Server) applyLoginEnds(d Data, accounts []accountView) {
 		if left > 0 && accounts[i].Warning != "" {
 			continue
 		}
-		if w := loginEndWarning(left); w != "" {
+		warn := loginEndWarning
+		if kind == LoginKindYearly {
+			warn = yearlyLoginEndWarning
+		}
+		if w := warn(left); w != "" {
 			accounts[i].Warning = w
 		}
 	}
@@ -164,9 +186,13 @@ func (s *Server) loginEndNotices(personID string, d Data) []Notice {
 		if left <= 0 {
 			body = a.Name + "'s login ended " + inWords(left) + " ago"
 		}
+		fix := " — its owner needs to sign in to it again and add it to the panel"
+		if s.loginKind(a) == LoginKindYearly {
+			fix = " — make a new one-year sign-in for it from a clawdh page"
+		}
 		out = append(out, Notice{
 			ID:   fmt.Sprintf("loginend:%s:%d:%s", a.ID, end.Unix(), band),
-			Body: body + " — its owner needs to sign in to it again and add it to the panel",
+			Body: body + fix,
 		})
 	}
 	return out

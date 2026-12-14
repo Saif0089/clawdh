@@ -313,3 +313,119 @@ func TestYearlyTokenForAnUnknownAccount(t *testing.T) {
 		t.Errorf("an unknown account reached Anthropic: %v", f.calls)
 	}
 }
+
+// An account on a one-year sign-in takes a four-week one back: the sign-in
+// being older than the one-year end must not stop it, only a sign-in that has
+// already ended is refused. A held four-week sign-in keeps today's rule.
+func TestYearlyAccountTakesAFourWeekSignInBack(t *testing.T) {
+	h := newHarness(t)
+	h.setUp()
+	_, tok := h.join("Alice", "alice-laptop")
+	fakeProbe(t, map[string]string{"at-live": "org-1", yearlyTok: "org-1"})
+	id := h.addFourWeek(tok, "Team", "team@example.com", "at-live")
+	if code, body := h.attach(tok, "Team", "team@example.com", yearlyTok, ""); code != 200 {
+		t.Fatalf("attach = %d %v", code, body)
+	}
+
+	post := func(access string, ends time.Time) (int, map[string]any) {
+		return h.do("POST", "/api/v1/accounts", map[string]string{"name": "Team", "email": "team@example.com",
+			"credential": fourWeekAt(access, h.clock.Add(8*time.Hour), ends)}, tok)
+	}
+	code, body := post("at-new", h.clock.Add(-time.Hour))
+	msg, _ := body["error"].(string)
+	if code != 409 || !strings.Contains(msg, "already ended") || !strings.Contains(msg, "one-year sign-in") {
+		t.Errorf("an ended sign-in = %d %q, want 409 saying it already ended", code, msg)
+	}
+	if LoginKind(h.storedCredential(id)) != "yearly" {
+		t.Fatal("a refused four-week sign-in replaced the one-year one")
+	}
+
+	code, body = post("at-new", h.clock.Add(20*24*time.Hour))
+	if code != 200 || body["refreshed"] != true {
+		t.Fatalf("a sign-in ending in 20 days = %d %v, want 200 refreshed", code, body)
+	}
+	if LoginKind(h.storedCredential(id)) != "" {
+		t.Error("the account should be four-week again")
+	}
+	if !strings.Contains(h.activity(), "replaced the one-year sign-in on Team with a four-week one from alice-laptop") {
+		t.Errorf("activity missing the replacement line:\n%s", h.activity())
+	}
+
+	// And it is a four-week account again, with today's rule: the same sign-in is refused.
+	if code, _ := post("at-new", h.clock.Add(20*24*time.Hour)); code != 409 {
+		t.Errorf("the same four-week sign-in again = %d, want 409 (today's rule)", code)
+	}
+}
+
+func TestYearlyKindRidesOnTheCheckIn(t *testing.T) {
+	s, secret := loginServer(t)
+	sealed, err := secret.Seal(YearlyCredential(yearlyTok, "org-1", loginNow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.usage = &fakeUsage{windows: []AccountWindow{{AccountID: "y", SevenD: 0.2, UpdatedAt: loginNow}, {AccountID: "f", SevenD: 0.1, UpdatedAt: loginNow}}}
+	d := Data{
+		Accounts: []Account{
+			{ID: "y", Name: "Yearly", Email: "y@example.com", Credential: sealed},
+			{ID: "f", Name: "Four", Email: "f@example.com", Credential: sealedLogin(t, secret, loginNow.Add(3*24*time.Hour))},
+		},
+		Shares: []Share{{AccountID: "y", PersonID: "p"}, {AccountID: "f", PersonID: "p"}},
+	}
+	byEmail := map[string]string{}
+	for _, w := range s.checkinWindows(context.Background(), "p", d) {
+		byEmail[w.Email] = w.LoginKind
+	}
+	if byEmail["y@example.com"] != "yearly" || byEmail["f@example.com"] != "" {
+		t.Errorf("window kinds = %v, want yearly for y and none for f", byEmail)
+	}
+
+	views := []accountView{{ID: "y"}, {ID: "f"}}
+	s.applyLoginEnds(d, views)
+	if views[0].LoginKind != "yearly" || views[1].LoginKind != "" {
+		t.Errorf("account kinds = %q, %q", views[0].LoginKind, views[1].LoginKind)
+	}
+}
+
+func TestYearlyLoginEndWarningSaysHowToRenew(t *testing.T) {
+	for _, c := range []struct {
+		left time.Duration
+		want string
+	}{
+		{-3 * 24 * time.Hour, "Its login ended 3 days ago."},
+		{2 * 24 * time.Hour, "Its login ends in 2 days."},
+	} {
+		got := yearlyLoginEndWarning(c.left)
+		if !strings.Contains(got, c.want) || !strings.Contains(got, "A one-year sign-in ends a year after it is made") || strings.Contains(got, "four weeks") {
+			t.Errorf("%v left: %q", c.left, got)
+		}
+	}
+	if got := yearlyLoginEndWarning(30 * 24 * time.Hour); got != "" {
+		t.Errorf("far off = %q, want nothing", got)
+	}
+
+	// The board and the notices use it for a one-year account only.
+	s, secret := loginServer(t)
+	sealed, _ := secret.Seal(YearlyCredential(yearlyTok, "org-1", loginNow.Add(-363*24*time.Hour)))
+	d := Data{Accounts: []Account{
+		{ID: "y", Name: "Yearly", Credential: sealed, AddedBy: "p"},
+		{ID: "f", Name: "Four", Credential: sealedLogin(t, secret, loginNow.Add(2*24*time.Hour)), AddedBy: "p"},
+	}}
+	views := []accountView{{ID: "y"}, {ID: "f"}}
+	s.applyLoginEnds(d, views)
+	if !strings.Contains(views[0].Warning, "A one-year sign-in ends a year after it is made") {
+		t.Errorf("yearly warning = %q", views[0].Warning)
+	}
+	if !strings.Contains(views[1].Warning, "Claude logins last about four weeks") {
+		t.Errorf("four-week warning = %q, want today's wording", views[1].Warning)
+	}
+	bodies := map[string]string{}
+	for _, n := range s.loginEndNotices("p", d) {
+		bodies[n.ID[:len("loginend:y")]] = n.Body
+	}
+	if !strings.HasSuffix(bodies["loginend:y"], "make a new one-year sign-in for it from a clawdh page") {
+		t.Errorf("yearly notice = %q", bodies["loginend:y"])
+	}
+	if !strings.HasSuffix(bodies["loginend:f"], "its owner needs to sign in to it again and add it to the panel") {
+		t.Errorf("four-week notice = %q, want today's wording", bodies["loginend:f"])
+	}
+}
