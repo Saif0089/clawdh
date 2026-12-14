@@ -1243,23 +1243,32 @@ async function submitYearlyCode() {
   yearlyErr.textContent = "";
   yearlySending = true;
   document.getElementById("yearly-go").disabled = true;
+  const account = yearlyAccount;
+  // The answer can come after the end: clawdh answers once the code's Enter is
+  // typed, and claude may make the token, and the event stream bring the end,
+  // before that answer reaches this page. The end the dialog shows (or another
+  // account's attempt opened meanwhile) is never written over by it.
+  const sameAccount = () => !!yearlyAccount && yearlyAccount.id === account.id;
+  const stillWaiting = () => sameAccount() && !yearlyDone;
   try {
-    await api(`/api/accounts/${yearlyAccount.id}/yearly/code`, {
+    await api(`/api/accounts/${account.id}/yearly/code`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code }),
     });
   } catch (err) {
+    if (sameAccount()) yearlySending = false;
+    if (!stillWaiting()) return;
     yearlyErr.textContent = "Could not use that code: " + err.message;
-    yearlySending = false;
     document.getElementById("yearly-go").disabled = false;
     return;
   }
-  yearlySending = false;
+  if (sameAccount()) yearlySending = false;
+  if (!stillWaiting()) return;
   // From here the token is made and handed to the panel whatever this window
   // does, so cancelling would only look like it undid something.
   yearlyCodeSent = true;
-  if (yearlyAccount) yearlyCodeSentFor.add(yearlyAccount.id);
+  yearlyCodeSentFor.add(account.id);
   yearlyCode.value = "";
   yearlyForm.hidden = true;
   yearlyLinkBox.hidden = true;

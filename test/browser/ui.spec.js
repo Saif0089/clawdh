@@ -854,6 +854,49 @@ test("one-year sign-in dialog reopened after the code was sent shows only the al
   }
 });
 
+// The code's POST answers only after its Enter is typed, and the fake claude
+// prints the token at once, so the end can reach the page over the event
+// stream before the POST's answer does (seen on CI's Linux WebKit). The answer
+// arriving late must not put the dialog back to "already being added".
+test("one-year sign-in end that arrives before the code's answer stays shown", async ({ page }) => {
+  const fake = await startFakePanel();
+  const unenrol = enrol(fake.url);
+  const account = await createAccount("Yearly Race");
+  writeClaudeJSON(account.configDir, "race@example.com", "org-6");
+  let answered;
+  const codeAnswered = new Promise((r) => { answered = r; });
+  await page.route("**/yearly/code", async (route) => {
+    const response = await route.fetch();
+    // Hold the answer until the page has shown the end.
+    await expect(page.locator("#yearly-status")).toContainText("now runs on a one-year sign-in");
+    await route.fulfill({ response });
+    answered();
+  });
+  try {
+    await page.goto(pageURL);
+    const card = page.locator(".card", { hasText: "Yearly Race" });
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+    await page.fill("#yearly-code", "abc#state");
+    await page.click("#yearly-go");
+    await codeAnswered;
+    // Let the page finish handling the answer before reading the dialog.
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+    expect(await page.locator("#yearly-status").textContent()).toContain("now runs on a one-year sign-in");
+    // Reopened, it starts a new attempt rather than waiting on the finished one.
+    await page.click("#yearly-cancel");
+    await card.locator(".kebab-btn").click();
+    await card.locator(".yearly-btn").click();
+    await expect(page.locator("#yearly-status")).toContainText("Waiting for the code");
+  } finally {
+    await page.goto("about:blank"); // the page stops asking before its account goes
+    unenrol();
+    await deleteAccount(account.id);
+    fake.srv.close();
+  }
+});
+
 test("one-year sign-in code button is disabled while the code is being sent", async ({ page }) => {
   const fake = await startFakePanel();
   const unenrol = enrol(fake.url);
