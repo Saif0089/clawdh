@@ -210,7 +210,11 @@ func TestYearlyAccountIsProbedOnlyWhenIdle(t *testing.T) {
 		t.Fatalf("per-model bars = %#v, want empty (not nil) so the four-week era's bars are cleared", calls[0].models)
 	}
 
-	// Traffic brought a reading: the account is not idle, so no probe.
+	// Traffic brought a reading: the account is not idle, so no probe. The
+	// last reading is made old first, so only the traffic reading can stop it.
+	u.readMu.Lock()
+	u.lastReading["acct1"] = time.Now().Add(-5 * time.Minute)
+	u.readMu.Unlock()
 	u.RecordWindows("acct1", gateway.Windows{SevenD: 0.04})
 	pollUsageOnce(ctx, u, client)
 	if n := probes.Load(); n != 1 {
