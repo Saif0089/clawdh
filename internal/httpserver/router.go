@@ -22,6 +22,10 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/accounts/{id}/login/events", s.handleLoginEvents)
 	mux.HandleFunc("POST /api/accounts/{id}/login/code", s.handleSubmitLoginCode)
 	mux.HandleFunc("POST /api/accounts/{id}/login/cancel", s.handleCancelLogin)
+	mux.HandleFunc("POST /api/accounts/{id}/yearly", s.handleStartYearly)
+	mux.HandleFunc("GET /api/accounts/{id}/yearly/events", s.handleYearlyEvents)
+	mux.HandleFunc("POST /api/accounts/{id}/yearly/code", s.handleSubmitYearlyCode)
+	mux.HandleFunc("POST /api/accounts/{id}/yearly/cancel", s.handleCancelYearly)
 
 	mux.HandleFunc("POST /api/accounts/{id}/launch-terminal", s.handleLaunchTerminal)
 

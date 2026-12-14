@@ -31,3 +31,7 @@ time	kind	unit	agent	model	effort	try	tokens	minutes	result	in	out	cache_read	ca
 18:05	build	U4	B-U4	sonnet	high	1	79020	5	ok	46	21668	1217267	77103	23	0.6469	T10 T11 pass
 18:10	review	U4	review-U4	opus	high	1	77786	5	ok	46	21892	1129323	71325	23	1.2345	MERGE, 5 low notes
 18:14	merge	U4	integrate-U4	haiku	medium	1	39274	3	ok	28	6699	427690	33480	14	0.0143	GREEN fad919d
+18:18	build	U5	B-U5	sonnet	high	1	81604	4	ok	42	17819	1120347	75181	21	0.5910	T12 pass
+18:26	review	U5	review-U5	opus	high	1	73072	7	fix	44	16014	1043749	67115	22	1.0661	delete leaves attempt; cancel during hand-over
+18:27	check	U5	recheck-U5	haiku	high	1	49867	1	ok	24	8848	415649	44441	12	0.0175	F1 TRUE
+18:31	fix	U5	fix-U5	sonnet	high	2	43964	4	ok	24	4447	397971	38229	12	0.2372	delete cancels yearly

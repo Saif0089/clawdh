@@ -255,7 +255,7 @@ its weekly limit (probe gets 429 with the reading) or with a revoked token (401)
   Test first: TestOrganizationOfReadsTheAccountsOwnFile (dir with .claude.json oauthAccount {organizationUuid "org-1", emailAddress "a@x"}: ("org-1","a@x"); no file: ("","")).
   Check: `go test -count=1 -run OrganizationOf ./internal/accounts/` -> ok
 
-- [ ] T12 Local endpoints that run the flow   [routine]   [Sonnet · high]
+- [x] T12 Local endpoints that run the flow   [routine]   [Sonnet · high]
   Files: internal/httpserver/handlers_yearly.go (new), handlers_yearly_test.go (new), router.go (four routes after the login ones), server.go (`yearly map[string]*loginBroadcast`, initialised beside logins), handlers_login.go (stopAllLogins at :220 also stops these)
   Change: `POST /api/accounts/{id}/yearly` handleStartYearly: account by id (404); s.panelClient() error -> 400 with its message; OrganizationOf(account.ConfigDir), empty org ->
   400 "clawdh cannot tell which Claude account this is: it has never been signed in on this machine. Choose Reconnect once, then try again."; a running one -> 202;
