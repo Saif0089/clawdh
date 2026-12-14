@@ -252,3 +252,66 @@ func TestYearlySignInNeedsTheAccountsOrganization(t *testing.T) {
 		t.Error("claude was started for an account with no known organization")
 	}
 }
+
+// Deleting an account must end its running one-year attempt: the claude
+// process, its throwaway directory and its registration (ruling U5 review F1).
+func TestDeletingAnAccountEndsItsRunningYearlyAttempt(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp) // the attempt's throwaway directory is made here
+	srv, home := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	defer srv.stopAllLogins()
+	p := newFakeYearlyPanel(t, 200, `{}`)
+	enrolWith(t, home, p.URL)
+	id, configDir := makeAccount(t, ts.URL, "darryl-epstein")
+	writeIdentity(t, configDir)
+
+	resp := postJSON(t, ts.URL+"/api/accounts/"+id+"/yearly", ``)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start = %d, want 202", resp.StatusCode)
+	}
+	sawURL, _ := streamYearly(t, ts.URL, id)
+	select {
+	case <-sawURL:
+	case <-time.After(15 * time.Second):
+		t.Fatal("no authorize link arrived")
+	}
+	attemptDirs := func() []string {
+		m, _ := filepath.Glob(filepath.Join(tmp, "clawdh-setup-token-*"))
+		return m
+	}
+	if len(attemptDirs()) == 0 {
+		t.Fatal("the attempt has no throwaway directory while running")
+	}
+
+	req, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/accounts/"+id+"?confirm=true", nil)
+	del, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	del.Body.Close()
+	if del.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204", del.StatusCode)
+	}
+
+	srv.mu.Lock()
+	_, registered := srv.yearly[id]
+	srv.mu.Unlock()
+	if registered {
+		t.Error("the attempt is still registered after the account was deleted")
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(attemptDirs()) != 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if left := attemptDirs(); len(left) != 0 {
+		t.Errorf("the attempt's throwaway directory is still there: %v", left)
+	}
+	code := postJSON(t, ts.URL+"/api/accounts/"+id+"/yearly/code", `{"code":"abc#state"}`)
+	code.Body.Close()
+	if code.StatusCode != http.StatusNotFound {
+		t.Errorf("posting a code after the delete = %d, want 404", code.StatusCode)
+	}
+}
